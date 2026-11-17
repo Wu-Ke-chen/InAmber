@@ -14,11 +14,11 @@
 /*
 
 !/.gitignore
-!/.worktreeinclude
+
 !/start_gui.sh
 !/LICENSE*
 !/requirements.txt
-!/*.md
+!/*.README.md
 
 # Folders are allowed, but inside them only these kinds of file.
 !/bundled-runtime/
@@ -33,6 +33,7 @@
 !/docs/images/
 /docs/images/*
 !/docs/images/*.png
+
 
 
 !/tests/
