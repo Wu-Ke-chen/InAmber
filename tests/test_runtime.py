@@ -79,7 +79,7 @@ class TestBundledRuntime(unittest.TestCase):
         self.assertGreater(count, 100)
 
     def test_programs_of_the_host_are_not_forced_onto_the_bundled_libraries(self):
-        # zenity, xdg-open or yt-dlp would crash or misbehave with the libraries of another distribution.
+        # xdg-open or yt-dlp would crash or misbehave with the libraries of another distribution.
         env = self.run_code("import json, os\nprint(json.dumps(dict(os.environ)))\n")
         self.assertNotIn("LD_LIBRARY_PATH", env)
         self.assertNotIn("LD_PRELOAD", env)

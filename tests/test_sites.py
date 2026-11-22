@@ -1,5 +1,4 @@
 """sites.py: which URLs are accepted, and how they are normalized."""
-import dataclasses
 import unittest
 
 from common import Base, DownloaderCore, merge_unique, sites
@@ -26,12 +25,6 @@ class TestNormalizeAndExtract(Base):
         }
         for src, want in cases.items():
             self.assertEqual(n(src), want, src)
-
-    def test_site_can_keep_identifying_query_parameters(self):
-        yt = dataclasses.replace(sites.X, canonical_url=None, keep_query=("v",))
-        self.assertEqual(yt.normalize("https://x.com/watch/?v=abc&t=5&s=1#frag"), "https://x.com/watch?v=abc")
-        self.assertEqual(yt.normalize("https://x.com/watch?t=5"), "https://x.com/watch")
-        self.assertEqual(sites.X.normalize("https://x.com/u/status/1?v=abc"), "https://x.com/u/status/1")
 
     def test_extract_urls(self):
         text = (

@@ -25,17 +25,10 @@ OFFLINE_STREAK_LIMIT = 3
 
 
 class DownloaderCore:
-    def __init__(self, logger: logging.Logger,
-                 cookie_managers: dict[str, BrowserCookieManager] | None = None,
-                 post_hooks: list = None):
+    def __init__(self, logger: logging.Logger, cookie_managers: dict[str, BrowserCookieManager] | None = None):
         self._logger = logger
         self._cookie_mgrs = dict(cookie_managers or {})   # Site.name -> manager
-        self._post_hooks: list = post_hooks or []
         self.network_failure = False    # the last run() failed because the network is down
-
-    def add_post_hook(self, fn) -> None:
-        """Registers fn(url), called after every successful download."""
-        self._post_hooks.append(fn)
 
     def cookies_for(self, site: Site) -> BrowserCookieManager:
         mgr = self._cookie_mgrs.get(site.name)
@@ -45,10 +38,6 @@ class DownloaderCore:
 
     def prepare(self, urls: list[str]) -> None:
         """Resolves the cookie source of every site used by *urls* (once per batch)."""
-        try:
-            os.makedirs(Config.DOWNLOAD_DIR, exist_ok=True)
-        except OSError:
-            pass
         sites = {s.name: s for s in map(find_site, urls) if s}
         for site in sites.values():
             if not self.cookies_for(site).ensure_cookies():
@@ -110,11 +99,6 @@ class DownloaderCore:
                     for line in result.stderr.strip().splitlines():
                         self._logger.debug("  yt-dlp: %s", line)
                 self._logger.info("✅ Download successful")
-                for hook in self._post_hooks:
-                    try:
-                        hook(url)
-                    except Exception as e:
-                        self._logger.warning("Post-hook failed: %s", e)
                 return True
             except OSError as e:
                 # The binary is missing or not executable: retrying cannot help, and letting the
@@ -167,22 +151,20 @@ class DownloadThread(threading.Thread):
     on_finish(pending) is called with the URLs that still need to be downloaded
     (empty on normal completion) unless the application is shutting down.
     """
-    def __init__(self, urls: list[str], on_finish, post_hooks: list = None):
+    def __init__(self, urls: list[str], on_finish):
         super().__init__(daemon=True)
         self.urls = urls
         self._on_finish = on_finish
-        self._post_hooks = list(post_hooks) if post_hooks else []
         self._logger = logging.getLogger("XDownloader")
         try:
             self._stale_list: set[str] = set(read_lines(Config.LIST_FILE))
-        except (OSError, UnicodeDecodeError):
+        except OSError:
             self._stale_list: set[str] = set()
 
     def run(self):
         urls = [u.strip() for u in self.urls if u.strip()]
         remaining = list(urls)
         queue_mgr = QueueManager(self._logger)
-        interrupted = False
         try:
             if not urls:
                 self._logger.info("Queue is empty, nothing to do.")
@@ -208,7 +190,7 @@ class DownloadThread(threading.Thread):
                 try:
                     # Its current lines are batch leftovers, not new additions (see _finish).
                     self._stale_list = set(read_lines(Config.LIST_FILE))
-                except (OSError, UnicodeDecodeError):
+                except OSError:
                     pass
 
             if not EnvManager(self._logger).check_all():
@@ -225,7 +207,7 @@ class DownloadThread(threading.Thread):
                 self._logger.error("Cannot use the download folder %s: %s", Config.DOWNLOAD_DIR, problem[1])
                 return
 
-            core = DownloaderCore(self._logger, post_hooks=self._post_hooks)
+            core = DownloaderCore(self._logger)
             core.prepare(urls)
             success_count = failed_count = 0
             offline: list[str] = []     # failed only because the network is down: kept, not recorded as failed
@@ -278,10 +260,9 @@ class DownloadThread(threading.Thread):
                 self._logger.warning("Some URLs failed to download. Check failed_list.txt for details.")
 
         except CancelRequested:
-            # Not 'interrupted': _finish() still runs and hands the unfinished URLs back to the list.
+            # Not a shutdown: _finish() still runs and hands the unfinished URLs back to the list.
             self._logger.warning("Download cancelled; %d URL(s) stay in the list.", len(remaining))
         except ShutdownRequested:
-            interrupted = True
             self._logger.warning(
                 "Download interrupted by shutdown; %d URL(s) kept in .processing.list for resume.",
                 len(remaining)
@@ -290,7 +271,7 @@ class DownloadThread(threading.Thread):
             self._logger.critical("Unexpected fatal error in background thread.", exc_info=True)
         finally:
             # On shutdown keep .processing.list untouched: it is resumed on the next launch.
-            if not (interrupted or ProcessManager.is_shutting_down()):
+            if not ProcessManager.is_shutting_down():
                 self._finish(remaining, queue_mgr)
 
     def _record_failure(self, url: str):
@@ -316,6 +297,6 @@ class DownloadThread(threading.Thread):
             if pending != current:
                 atomic_write_lines(Config.LIST_FILE, pending)
             queue_mgr.clear()
-        except (OSError, UnicodeDecodeError) as e:
+        except OSError as e:
             self._logger.error("Cannot update list.txt: %s", e)
         self._on_finish(pending)

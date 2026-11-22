@@ -25,7 +25,7 @@ The main window, top to bottom: the **Download Queue** (here with three example 
 | **⬆️ Auto-update yt-dlp** | Checks for yt-dlp updates once at GUI startup, in the background (Download is enabled when it finishes), to keep downloads working. |
 | **🛡️ Argument Injection Protection** | The `--` separator ends yt-dlp's option parsing, so nothing in the URL list can be read as an option (for example `--exec`). |
 | **💾 Atomic Writes** | Queue updates use "write-to-temp, then atomic replace" — `.processing.list` is never zeroed out mid-write. |
-| **🔌 Extensible Config & Hooks** | Sites, languages, download settings and post-download hooks each have a documented extension point: see [How to extend](#how-to-extend). |
+| **🔌 Extensible Config** | Sites, languages and download settings each have a documented extension point: see [How to extend](#how-to-extend). |
 
 ---
 
@@ -299,7 +299,7 @@ Auto-generated at runtime:
 ├── .runtime/           # The unpacked runtime (written by the launch script on the first start)
 ├── settings.json       # Persistent user settings (download_dir, max_retries, merge_format, language)
 ├── .processing.list    # Active download queue (internal)
-├── downloader.lock     # Exclusive lock file (auto-deleted on exit)
+├── downloader.lock     # Empty file of the single-instance lock (stays; only a running program holds the lock)
 ├── downloader.log      # Full execution log (with tracebacks)
 ├── failed_list.txt     # Failed URLs (one per line)
 └── gui_startup.log     # GUI startup errors (written by the launch script)
@@ -325,25 +325,23 @@ CA list and Tcl/Tk paths that `bin/python` exports for itself (`system.host_env(
 | `system.py` | `ProcessManager` (tracks/kills child process groups), `LockManager` (flock single instance), `QueueManager` (`.processing.list` resume), `atomic_write_lines()`, `setup_logger()`. |
 | `cookies.py` | `BrowserCookieManager`: finds the browser profile logged into a site (or a valid cookies file) and picks one cookie source for the whole batch. |
 | `env.py` | `EnvManager`: detects `yt-dlp` / `ffmpeg`, auto-downloads if missing, updates yt-dlp; where the system cannot start them (Alpine, NixOS), runs them through the bundled dynamic loader. |
-| `core.py` | `DownloaderCore` (yt-dlp call, retries, hooks) and `DownloadThread` (queue → dependencies → cookies → download loop). |
+| `core.py` | `DownloaderCore` (yt-dlp call, retries) and `DownloadThread` (queue → dependencies → cookies → download loop). |
 | `i18n.py` | `TRANSLATIONS` (UI), `LOG_TRANSLATIONS` / `LOG_ARG_TRANSLATIONS` (one table per language), `t()`, `format_log_entry()`. |
 | `gui.py` | CustomTkinter GUI: `App`, `SettingsDialog`, `CustomMessageBox` (dialogs share `_Dialog`), `GUILogHandler`, `Theme` (colors/fonts). |
 
 ### How to extend
 
 - **Add a site**: append a `Site(...)` to `SITES` in `sites.py` (see `X` as the template). URL filtering, normalizing,
-  cookie detection and "retrying cannot help" errors are all driven by its fields. Optional fields:
-  `cookies_name` (defaults to `cookies_<domain>.txt`; X keeps `cookies.txt`), `canonical_url` (the part of a URL to keep;
-  when set, it also decides which of the site's URLs count: X's profile pages do not), `keep_query`.
+  cookie detection and "retrying cannot help" errors are all driven by its fields. Give each site its own
+  `cookies_name` (the file in the project folder that holds its cookies; X keeps `cookies.txt`). Optional field:
+  `canonical_url` (the part of a URL to keep; when set, it also decides which of the site's URLs count: X's profile
+  pages do not).
   Add the site's `login_hint` to `LOG_ARG_TRANSLATIONS` in `i18n.py` as well (`tests/test_i18n.py` fails until you do).
 - **Add a language**: add it to `Config.SUPPORTED_LANGUAGES`, then add its entries to `LANGUAGE_OPTIONS`,
   `TRANSLATIONS`, `LOG_TRANSLATIONS` and `LOG_ARG_TRANSLATIONS` in `i18n.py` (data only, no code). `tests/test_i18n.py`
   checks that every UI string and log message is covered.
 - **Add a log message**: write it in English and add its translation to
   `LOG_TRANSLATIONS_ZH` (the same test enforces it).
-- **Add a post-download action**: pass `post_hooks=[fn]` where `App._on_start_download` (gui.py) creates the
-  `DownloadThread`; each `fn(url)` runs after a successful download with the normalized URL. (When driving
-  `DownloaderCore` yourself, `core.add_post_hook(fn)` does the same.)
 - **Change quality / file names / retries / timeouts**: edit `Config` in `config.py` (`FORMAT_SORT` caps nothing by
   default; use e.g. `res:720,proto:https` to limit the resolution; keep `.NB` byte limits in `OUTPUT_TEMPLATE`, see the
   comment there).

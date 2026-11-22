@@ -135,5 +135,29 @@ class TestAddingALanguage(unittest.TestCase):
             self.assertEqual(i18n.format_log_entry("x %s", ("y",), "TRACE"), "x y\nTRACE")
 
 
+class TestLogLineThatDoesNotFit(unittest.TestCase):
+    """A log line is always shown: a template that does not fit its arguments never raises."""
+    ENGLISH = "Loaded %d unfinished URLs from %s."
+
+    def test_a_translation_that_does_not_fit_falls_back_to_the_english_text(self):
+        for case, translated in (("%s and %d swapped", "%s <- %d"), ("too few conversions", "%d"),
+                                 ("unknown conversion", "%d <- %y")):
+            with self.subTest(case), \
+                    mock.patch.dict(i18n.LOG_TRANSLATIONS, {"xx": {self.ENGLISH: translated}}), \
+                    mock.patch.dict(i18n.LOG_ARG_TRANSLATIONS, {"xx": {"list.txt": "LIST"}}), \
+                    mock.patch.object(Config, "LANGUAGE", "xx"):
+                # The English text with the arguments as they were logged, not the translated "LIST".
+                self.assertEqual(i18n.format_log_entry(self.ENGLISH, (3, "list.txt"), None),
+                                 "Loaded 3 unfinished URLs from list.txt.")
+
+    def test_a_logging_call_that_does_not_fit_its_message_shows_the_message_as_written(self):
+        for language in ("en", "xx"):
+            with self.subTest(language), \
+                    mock.patch.dict(i18n.LOG_TRANSLATIONS, {"xx": {self.ENGLISH: "%d <- %s"}}), \
+                    mock.patch.object(Config, "LANGUAGE", language):
+                self.assertEqual(i18n.format_log_entry(self.ENGLISH, (3,), None), self.ENGLISH)
+                self.assertEqual(i18n.format_log_entry(self.ENGLISH, (3, "a", "b"), None), self.ENGLISH)
+
+
 if __name__ == "__main__":
     unittest.main()

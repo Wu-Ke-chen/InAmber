@@ -5,7 +5,6 @@ login-cookie detection and error handling are all driven by these fields.
 """
 import re
 from dataclasses import dataclass
-from urllib.parse import parse_qsl, urlencode
 
 # Splits glued pastes such as "https://a/1https://b/2" before every scheme (in any case, like Site.matches).
 _URL_START_RE = re.compile(r"(?=https?://)", re.IGNORECASE)
@@ -24,19 +23,13 @@ class Site:
     login_cookie: str                      # cookie whose presence proves "logged in"
     required_cookies: tuple[str, ...]      # cookies a cookies file must contain to be useful
     probe_url: str                         # cheap URL used to test cookie extraction
-    cookies_name: str = ""                 # fallback cookies file in the project dir (default: cookies_<domain>.txt)
+    cookies_name: str                      # this site's cookies file in the project folder (one per site)
     # group(1) = the URL to keep, the rest is stripped. A URL of the site that it does not match (a profile page, the
     # home page) is not one the site can download, so it does not count. None: every URL with a prefix counts.
     canonical_url: re.Pattern | None = None
     non_retryable: tuple[str, ...] = ()    # yt-dlp messages that retrying cannot fix
     login_error: str = ""                  # yt-dlp message that means "not logged in"
     login_hint: str = ""                   # actionable remediation advice displayed to the user
-    keep_query: tuple[str, ...] = ()       # query parameters that identify the video (e.g. ("v",))
-
-    def __post_init__(self):
-        # One cookies file per site: exporting one site's cookies must never overwrite another's.
-        if not self.cookies_name:
-            object.__setattr__(self, "cookies_name", f"cookies_{self.cookie_domains[0]}.txt")
 
     def matches(self, url: str) -> bool:
         """True if this site can download *url*."""
@@ -47,9 +40,7 @@ class Site:
 
     def normalize(self, url: str) -> str:
         """Drops query/fragment/trailing slash and everything after the canonical URL; scheme and host in lowercase."""
-        base, _, query = url.strip().partition('?')
-        kept = [(k, v) for k, v in parse_qsl(query.split('#')[0], keep_blank_values=True) if k in self.keep_query]
-        cleaned = base.split('#')[0].rstrip('/')
+        cleaned = url.strip().split('?')[0].split('#')[0].rstrip('/')
         if self.canonical_url:
             m = self.canonical_url.match(cleaned)
             if m:
@@ -60,7 +51,7 @@ class Site:
         if sep:                     # the path keeps its case: a t.co code is case-sensitive
             host, slash, path = rest.partition("/")
             cleaned = f"{scheme.lower()}://{host.lower()}{slash}{path}"
-        return cleaned + ('?' + urlencode(kept) if kept else '')
+        return cleaned
 
 
 X = Site(
@@ -110,10 +101,8 @@ def find_site(url: str) -> Site | None:
 
 
 def normalize_url(url: str) -> str:
-    site = find_site(url)
-    if site:
-        return site.normalize(url)
-    return url.strip().split('?')[0].split('#')[0].rstrip('/')
+    """The canonical form of *url*, a URL of a supported site (see Site.normalize)."""
+    return find_site(url).normalize(url)
 
 
 def extract_urls(text: str) -> list[str]:

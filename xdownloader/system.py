@@ -18,7 +18,7 @@ from .fsutil import atomic_write_text
 
 
 def host_env() -> dict[str, str]:
-    """os.environ for a program of the host (yt-dlp, ffmpeg, zenity, xdg-open), without what bin/python of the bundled
+    """os.environ for a program of the host (yt-dlp, ffmpeg, xdg-open), without what bin/python of the bundled
     runtime set for itself: that program, and whatever it starts, must use the host's CA list, which gets updates, not
     the copy frozen into the bundle. A value the user set (any other path) is kept.
     """
@@ -290,58 +290,29 @@ class LockManager:
 
     def acquire(self) -> bool:
         """False if another instance holds the lock. Raises OSError if the lock file cannot be used at all."""
-        if self._lock_file is not None:
-            try:
-                if os.fstat(self._lock_file.fileno()).st_ino == os.stat(Config.LOCK_FILE).st_ino:
-                    return True
-            except OSError:
-                pass
-            self.release()
-        for _ in range(5):
-            f = None
-            try:
-                f = open(Config.LOCK_FILE, 'a+')
-                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:                 # flock(LOCK_NB): held by another process
-                if f is not None:
-                    f.close()
-                self._logger.warning("Another instance is running. Failed to acquire lock.")
-                return False
-            except OSError as e:
-                # No other instance: the file cannot be opened or locked at all (e.g. created by a root run,
-                # read-only folder). This used to be reported as "already running" too.
-                if f is not None:
-                    f.close()
-                self._logger.error("Cannot use the lock file %s: %s", Config.LOCK_FILE, e)
-                raise
-            # The previous owner may have unlinked the path between our open() and flock();
-            # we would then hold a lock on an orphaned inode. Verify and retry.
-            try:
-                same = os.fstat(f.fileno()).st_ino == os.stat(Config.LOCK_FILE).st_ino
-            except OSError:
-                same = False
-            if not same:
+        f = None
+        try:
+            f = open(Config.LOCK_FILE, 'a+')
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:                     # flock(LOCK_NB): held by another process
+            if f is not None:
                 f.close()
-                continue
-            try:
-                f.seek(0)
-                f.truncate()
-                f.write(f"{os.getpid()}\n")
-                f.flush()
-            except OSError:
-                pass
-            self._lock_file = f
-            return True
-        self._logger.warning("Failed to acquire lock (lock file kept changing).")
-        return False
+            self._logger.warning("Another instance is running. Failed to acquire lock.")
+            return False
+        except OSError as e:
+            # No other instance: the file cannot be opened or locked at all (e.g. created by a root run,
+            # read-only folder). This used to be reported as "already running" too.
+            if f is not None:
+                f.close()
+            self._logger.error("Cannot use the lock file %s: %s", Config.LOCK_FILE, e)
+            raise
+        self._lock_file = f
+        return True
 
     def release(self):
+        """Closing the file lets go of the lock. The file itself stays: deleting it while another start may be opening
+        it is what once needed the inode checks that are gone now."""
         if self._lock_file:
-            # Unlink while still holding the lock, then close (which releases the flock).
-            try:
-                os.remove(Config.LOCK_FILE)
-            except OSError:
-                pass
             self._lock_file.close()
             self._lock_file = None
 

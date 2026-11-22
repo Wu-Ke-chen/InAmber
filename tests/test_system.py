@@ -172,9 +172,8 @@ class TestFiles(Base):
         self.assertTrue(a.acquire())
         self.assertFalse(b.acquire())
         self.assertIsNone(b._lock_file)            # failed attempt must not leak the fd
-        self.assertEqual(read_lines(Config.LOCK_FILE), [str(os.getpid())])
         a.release()
-        self.assertFalse(os.path.exists(Config.LOCK_FILE))
+        self.assertTrue(os.path.exists(Config.LOCK_FILE))          # only the lock is let go; the file stays
         self.assertTrue(b.acquire())
         b.release()
 
@@ -207,6 +206,9 @@ class TestProcessManager(Base):
         with self.assertRaises(subprocess.CalledProcessError):
             ProcessManager.run(["sh", "-c", "exit 4"], check=True)
         self.assertEqual(ProcessManager._active_procs, [])
+
+    def test_wait_reports_whether_it_was_stopped(self):
+        self.assertFalse(ProcessManager.wait(0.05))             # ran its time: nothing stopped it
 
     def test_timeout_kills_tree(self):
         t0 = time.time()
@@ -357,7 +359,7 @@ class TestUnusableLogFile(Base):
 class TestHostProgramsGetTheHostsEnvironment(Base):
     """bin/python of the bundled runtime exports SSL_CERT_FILE (the bundle's CA list, frozen when it was built),
     TCL_LIBRARY, TK_LIBRARY and, on hosts without fontconfig, FONTCONFIG_FILE. Every program the app started inherited
-    them: yt-dlp, ffmpeg, zenity, xdg-open and what those start in turn (a file manager, a terminal opened from it),
+    them: yt-dlp, ffmpeg, xdg-open and what those start in turn (a file manager, a terminal opened from it),
     which then trusted the bundle's CA list instead of the host's, which gets updates."""
 
     BUNDLE_VARS = {
@@ -404,17 +406,6 @@ class TestHostProgramsGetTheHostsEnvironment(Base):
         deadline = time.time() + 10
         while not os.path.exists(self.dump) and time.time() < deadline:
             time.sleep(0.05)
-        with open(self.dump) as f:
-            self.assertEqual(self.inherited(f.read()), [])
-
-    @unittest.skipUnless(HAS_DISPLAY, "needs a display")
-    def test_the_folder_chooser_does_not_inherit_them(self):
-        import tkinter as tk
-        from xdownloader import gui
-        root = tk.Tk()
-        self.addCleanup(root.destroy)
-        self.fake_host_program("zenity", prints="/chosen/dir")
-        self.assertEqual(gui._ask_directory(root, self.base, "x"), "/chosen/dir")
         with open(self.dump) as f:
             self.assertEqual(self.inherited(f.read()), [])
 
@@ -584,57 +575,6 @@ class TestStoppedChildrenGetToCleanUp(Base):
         thread.join(15)
         self.assertEqual(outcome, {"r": "CancelRequested"})
         self.assertEqual(os.listdir(tmp), [])
-
-
-class TestLockManagerReentrancy(Base):
-    """LockManager.acquire() called again in the same process: no file descriptor leaks, a deleted lock file is taken
-    again, and a second instance is still kept out."""
-
-    # --- 1. System: LockManager Inode-aware Re-entrancy ---
-    def test_lock_manager_reentrancy_no_fd_leak(self):
-        """Verify repeated acquire() does not leak file descriptors."""
-        lm = LockManager(self.log)
-        self.assertTrue(lm.acquire())
-        initial_fd = lm._lock_file.fileno()
-
-        # Call acquire 200 times
-        for _ in range(200):
-            self.assertTrue(lm.acquire())
-            # Must reuse same file descriptor without opening new ones
-            self.assertEqual(lm._lock_file.fileno(), initial_fd)
-
-        lm.release()
-        self.assertIsNone(lm._lock_file)
-        self.assertFalse(os.path.exists(Config.LOCK_FILE))
-
-    def test_lock_manager_reentrancy_handles_unlinked_file(self):
-        """Verify re-entrant acquire detects unlinked lock file and re-acquires cleanly."""
-        lm = LockManager(self.log)
-        self.assertTrue(lm.acquire())
-
-        # Simulate external process unlinking the lock file
-        os.remove(Config.LOCK_FILE)
-
-        # Re-entrant acquire must detect inode change/missing, close orphan fd, and create new lock
-        self.assertTrue(lm.acquire())
-        self.assertTrue(os.path.exists(Config.LOCK_FILE))
-        # Must have re-opened a fresh file
-        self.assertTrue(os.fstat(lm._lock_file.fileno()).st_ino == os.stat(Config.LOCK_FILE).st_ino)
-        lm.release()
-
-    def test_lock_manager_cross_instance_exclusion(self):
-        """Verify lock exclusion between distinct instances is strictly preserved."""
-        lm1 = LockManager(self.log)
-        lm2 = LockManager(self.log)
-
-        self.assertTrue(lm1.acquire())
-        # lm2 must fail while lm1 holds it
-        self.assertFalse(lm2.acquire())
-
-        lm1.release()
-        # After lm1 releases, lm2 can acquire
-        self.assertTrue(lm2.acquire())
-        lm2.release()
 
 
 if __name__ == "__main__":

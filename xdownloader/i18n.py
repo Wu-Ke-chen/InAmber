@@ -75,16 +75,6 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "btn_expand": "Expand",
         "btn_clear": "Clear",
         "log_expanded_title": "Execution Log (Expanded)",
-        "btn_cancel": "Cancel",
-        "btn_select": "Select",
-        "btn_up": "Up",
-        "section_places": "Places",
-        "shortcut_home": "Home",
-        "shortcut_downloads": "Downloads",
-        "shortcut_documents": "Documents",
-        "shortcut_desktop": "Desktop",
-        "msg_empty_directory": "No subfolders",
-        "msg_permission_denied": "Permission denied.",
     },
     "zh_TW": {
         "btn_yes": "是",
@@ -152,16 +142,6 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "btn_expand": "展開",
         "btn_clear": "清除",
         "log_expanded_title": "執行日誌（展開）",
-        "btn_cancel": "取消",
-        "btn_select": "選擇此資料夾",
-        "btn_up": "上一層",
-        "section_places": "常用位置",
-        "shortcut_home": "家目錄",
-        "shortcut_downloads": "下載",
-        "shortcut_documents": "文件",
-        "shortcut_desktop": "桌面",
-        "msg_empty_directory": "（無子資料夾）",
-        "msg_permission_denied": "無法存取該資料夾（權限不足）。",
     },
 }
 
@@ -215,7 +195,6 @@ LOG_TRANSLATIONS_ZH: dict[str, str] = {
     "🔗 URL normalized: %s → %s": "🔗 網址已標準化：%s → %s",
     "[%d/%d] Preparing download: %s": "[%d/%d] 準備下載：%s",
     "✅ Download successful": "✅ 下載成功",
-    "Post-hook failed: %s": "下載後掛鉤執行失敗：%s",
     "❌ Cannot execute yt-dlp: %s": "❌ 無法執行 yt-dlp：%s",
     "❌ Download failed (attempt %d/%d): return code %d": "❌ 下載失敗（第 %d/%d 次嘗試）：返回碼 %d",
     "💡 Hint: This error usually means you are not logged into %s.": "💡 提示：此錯誤通常表示您尚未登入 %s。",
@@ -269,7 +248,6 @@ LOG_TRANSLATIONS_ZH: dict[str, str] = {
     # system.py
     "Another instance is running. Failed to acquire lock.": "另一個實例正在執行中，無法取得鎖定。",
     "Cannot use the lock file %s: %s": "無法使用鎖定檔 %s：%s",
-    "Failed to acquire lock (lock file kept changing).": "無法取得鎖定（鎖定檔持續變動）。",
     "Detected %d unfinished download task(s); restored to the queue.": "偵測到 %d 個未完成的下載任務，已還原到佇列。",
     "Updated .processing.list (%d item(s))": "已更新 .processing.list（%d 個項目）",
 }
@@ -292,28 +270,41 @@ def t(key: str, **kwargs) -> str:
     return template.format(**kwargs) if kwargs else template
 
 
+def _percent_format(template: str, args) -> str | None:
+    """template % args, or None when the arguments do not fit the template.
+
+    Only the errors of the % operator itself are taken: TypeError (too few or too many arguments, a value the
+    conversion cannot take), ValueError (an unknown conversion), KeyError (a missing %(name)s), OverflowError (a %c or
+    %d out of range). Anything else comes from the __str__ of an argument, a bug of the code that logged it, and is
+    not hidden here.
+    """
+    try:
+        return template % args
+    except (TypeError, ValueError, KeyError, OverflowError):
+        return None
+
+
 def format_log_entry(msg, args, exc_text: str | None) -> str:
-    """Formats a log record's message and arguments in the active Config.LANGUAGE."""
+    """Formats a log record's message and arguments in the active Config.LANGUAGE.
+
+    A log line is always shown: a translation that does not fit the arguments is replaced by the English message,
+    a message that does not fit its own arguments is shown as written.
+    """
     raw_msg = str(msg)
     template = LOG_TRANSLATIONS.get(Config.LANGUAGE, {}).get(raw_msg, raw_msg)
     arg_map = LOG_ARG_TRANSLATIONS.get(Config.LANGUAGE, {})
     if isinstance(args, tuple):
         fmt_args = tuple(arg_map.get(a, a) if isinstance(a, str) else a for a in args)
-    elif isinstance(args, dict):
-        fmt_args = {k: (arg_map.get(v, v) if isinstance(v, str) else v) for k, v in args.items()}
     else:
         fmt_args = args
 
+    text = template                         # like logging, a record without arguments is not %-formatted
     if fmt_args:
-        try:
-            text = template % fmt_args
-        except Exception:
-            try:
-                text = raw_msg % args
-            except Exception:
-                text = raw_msg
-    else:
-        text = template
+        text = _percent_format(template, fmt_args)
+        if text is None:                    # the translation does not fit: the English message, arguments as logged
+            text = _percent_format(raw_msg, args)
+        if text is None:                    # the call does not fit its own message
+            text = raw_msg
 
     if exc_text:
         text = f"{text}\n{exc_text}" if text else exc_text

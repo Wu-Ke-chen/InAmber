@@ -104,6 +104,7 @@ class TestSettingsBackendReliability(unittest.TestCase):
             json.dumps({"download_dir": 12345, "max_retries": "3", "merge_format": 456, "language": ["en"]}),
             json.dumps({"max_retries": True}),   # bool is an instance of int in Python
             json.dumps({"max_retries": False}),
+            json.dumps({"max_retries": 0}),      # the lowest valid value is 1
             json.dumps({"max_retries": -5}),
             json.dumps({"max_retries": 100}),
             json.dumps({"merge_format": "avi"}),
@@ -126,12 +127,10 @@ class TestSettingsBackendReliability(unittest.TestCase):
             Config.MERGE_FORMAT = "mp4"
             Config.LANGUAGE = "en"
 
-            # Must not raise an exception, and must preserve or fall back gracefully
+            # Must not raise an exception; every payload is unusable, so every value stays as it was
             Config.load_settings()
-            self.assertEqual(Config.DOWNLOAD_DIR, valid_dir)
-            self.assertIn(Config.MAX_RETRIES, range(1, 11))
-            self.assertIn(Config.MERGE_FORMAT, Config.SUPPORTED_FORMATS)
-            self.assertIn(Config.LANGUAGE, ("en", "zh_TW"))
+            self.assertEqual(Config.DOWNLOAD_DIR, valid_dir, payload)
+            self.assertEqual((Config.MAX_RETRIES, Config.MERGE_FORMAT, Config.LANGUAGE), (2, "mp4", "en"), payload)
 
 
 @unittest.skipUnless(HAS_DISPLAY, "no display available")
@@ -323,54 +322,6 @@ class TestSettingsGuiComprehensive(unittest.TestCase):
 
         app._is_downloading = False
 
-    def test_directory_chooser_dialog_robustness(self):
-        """Test DirectoryChooserDialog directory navigation, permissions, selections, and zenity crash fallback."""
-        self.app = app = gui.App()
-        pump(app, lambda: app._start_btn.cget("state") == "normal", 10)
-
-        folder_tree = os.path.join(self.base, "level1", "level2", "level3")
-        os.makedirs(folder_tree, exist_ok=True)
-
-        # If zenity crashes with exit code 255, _ask_directory falls back to DirectoryChooserDialog
-        with mock.patch("xdownloader.gui.shutil.which", side_effect=lambda cmd: "/usr/bin/zenity" if cmd == "zenity" else None), \
-             mock.patch("xdownloader.gui.subprocess.run", return_value=subprocess.CompletedProcess(args=[], returncode=255, stdout="")), \
-             mock.patch.object(gui.DirectoryChooserDialog, "show", return_value=folder_tree) as m_fallback:
-            chosen = gui._ask_directory(app, self.base, "Select")
-            self.assertTrue(m_fallback.called)
-            self.assertEqual(chosen, folder_tree)
-
-        cdlg = gui.DirectoryChooserDialog(app, initialdir=self.base)
-        pump(app, timeout=0.2)
-
-        # Verify descending into subdirectories
-        cdlg._navigate_to(os.path.join(self.base, "level1"))
-        self.assertEqual(cdlg._current_path, os.path.join(self.base, "level1"))
-
-        cdlg._navigate_to(os.path.join(self.base, "level1", "level2"))
-        self.assertEqual(cdlg._current_path, os.path.join(self.base, "level1", "level2"))
-
-        # Verify navigating back up to parent directory
-        cdlg._on_up()
-        self.assertEqual(cdlg._current_path, os.path.join(self.base, "level1"))
-
-        # Verify manual path entry updates current directory
-        cdlg._path_entry.delete(0, "end")
-        cdlg._path_entry.insert(0, folder_tree)
-        cdlg._on_path_entered()
-        self.assertEqual(cdlg._current_path, os.path.abspath(folder_tree))
-
-        # Entering an invalid path in entry must cleanly revert to the last valid path
-        cdlg._path_entry.delete(0, "end")
-        cdlg._path_entry.insert(0, "/invalid/nonexistent/xyz/path")
-        cdlg._on_path_entered()
-        self.assertEqual(cdlg._current_path, os.path.abspath(folder_tree))
-        self.assertEqual(cdlg._path_entry.get(), os.path.abspath(folder_tree))
-
-        # Verify dialog result is confirmed upon selection
-        cdlg._on_select()
-        self.assertEqual(cdlg.result, os.path.abspath(folder_tree))
-        cdlg.destroy()
-
     def test_storage_buttons_focus_out_and_error_recovery(self):
         """Test Open button, relative paths, FocusOut no-op vs save, and error recovery without duplicate popups."""
         self.app = app = gui.App()
@@ -435,7 +386,7 @@ class TestSettingsGuiComprehensive(unittest.TestCase):
         # 5. Browse button while downloading is rejected immediately without opening chooser
         app._is_downloading = True
         with mock.patch("xdownloader.gui.CustomMessageBox.show", autospec=True, side_effect=lambda s: (s.destroy(), True)[1]) as m_busy2, \
-             mock.patch("xdownloader.gui._ask_directory") as m_ask:
+             mock.patch("xdownloader.gui.filedialog.askdirectory") as m_ask:
             dlg._on_browse()
             self.assertEqual(m_busy2.call_count, 1)
             self.assertFalse(m_ask.called)

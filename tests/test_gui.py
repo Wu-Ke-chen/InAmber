@@ -186,31 +186,20 @@ class TestGui(unittest.TestCase):
         self.check(os.path.isdir(test_dir), "new download directory created")
         self.check(os.path.exists(Config.SETTINGS_FILE), "settings.json persisted")
 
-        # test browse uses native system dialog (zenity) and respects cancellation
+        # Browse opens Tk's folder chooser over the settings window, at the current folder, and respects cancelling
         browsed_dir = os.path.join(base, "browsed_downloads")
-        with mock.patch("xdownloader.gui.shutil.which", side_effect=lambda cmd: "/usr/bin/zenity" if cmd == "zenity" else None), \
-             mock.patch("xdownloader.gui.subprocess.run") as m_run, \
-             mock.patch.object(gui.DirectoryChooserDialog, "show", return_value="/custom/fallback") as m_dark_dlg:
-            m_run.return_value = subprocess.CompletedProcess(args=[], returncode=0, stdout=browsed_dir + "\n")
+        with mock.patch("xdownloader.gui.filedialog.askdirectory", return_value=browsed_dir) as m_ask:
             dlg._on_browse()
-            self.check(m_run.called and m_run.call_args[0][0][:3] == ["zenity", "--file-selection", "--directory"],
-                       "browse invokes native zenity directory chooser")
-            self.check(not m_dark_dlg.called, "Dark DirectoryChooserDialog not called when zenity succeeds")
+            self.check(m_ask.call_args.kwargs["parent"] is dlg
+                       and m_ask.call_args.kwargs["initialdir"] == os.path.abspath(test_dir),
+                       "browse opens the chooser over the settings window, at the current folder")
             self.check(Config.DOWNLOAD_DIR == os.path.abspath(browsed_dir), "browsed directory applied")
 
-            # user cancels zenity -> returncode 1 -> does not fall back to dark dialog or change path
-            m_run.return_value = subprocess.CompletedProcess(args=[], returncode=1, stdout="")
-            dlg._on_browse()
-            self.check(not m_dark_dlg.called, "cancelling zenity does not trigger dark dialog fallback")
-            self.check(Config.DOWNLOAD_DIR == os.path.abspath(browsed_dir), "cancelled browse keeps existing path")
-
-        # test fallback to custom dark DirectoryChooserDialog when system tools are unavailable
-        fallback_dir = os.path.join(base, "dark_fallback_dir")
-        with mock.patch("xdownloader.gui.shutil.which", return_value=None), \
-             mock.patch.object(gui.DirectoryChooserDialog, "show", return_value=fallback_dir) as m_dark_dlg:
-            dlg._on_browse()
-            self.check(m_dark_dlg.called, "custom dark DirectoryChooserDialog called when no system tools exist")
-            self.check(Config.DOWNLOAD_DIR == os.path.abspath(fallback_dir), "fallback dark dialog directory applied")
+            for cancelled in ("", ()):                              # what Tk returns, depending on how it was closed
+                m_ask.return_value = cancelled
+                dlg._on_browse()
+                self.check(Config.DOWNLOAD_DIR == os.path.abspath(browsed_dir),
+                           f"cancelled browse ({cancelled!r}) keeps existing path")
 
         # test reset to default in settings dialog
         app._on_settings()
@@ -240,14 +229,16 @@ class TestGui(unittest.TestCase):
                 if isinstance(w, gui.CustomMessageBox):
                     w._on_yes()
         app.after(400, close_box)
-        res = gui.CustomMessageBox(app, "T", "msg", mode="askyesno").show()
+        res = gui.CustomMessageBox(app, "T", "msg", yes_no=True).show()
         self.check(res is True, "CustomMessageBox shows and returns result (no grab error)")
 
         # normal close saves the list and releases the lock
         app._listbox.insert("end", "https://x.com/keep/status/30\n")
         app._on_closing()
         self.check(read_lines(Config.LIST_FILE) == ["https://x.com/keep/status/30"], "list saved on close")
-        self.check(not os.path.exists(Config.LOCK_FILE), "lock released on close")
+        holder = LockManager(logging.getLogger("t"))
+        self.check(holder.acquire(), "lock released on close")
+        holder.release()
         with self.assertRaises(tk.TclError, msg="window destroyed on close"):
             app.winfo_exists()
 
@@ -301,8 +292,28 @@ class TestGui(unittest.TestCase):
         pump(app, lambda: "line-%d" % (handler.MAX_LINES + 299) in app._log_box.get("1.0", "end"), 10)
         n_lines = int(float(app._log_box.index("end-1c")))
         self.check(n_lines <= handler.MAX_LINES, f"log box capped ({n_lines} lines)")
+        self.check(len(handler._history) <= handler.MAX_LINES, f"kept records capped ({len(handler._history)})")
         self.check("line-%d" % (handler.MAX_LINES + 299) in app._log_box.get("1.0", "end"),
                    "newest line kept after trimming")
+
+    def test_a_log_record_that_cannot_be_formatted_does_not_stop_the_window(self):
+        class Unprintable:
+            def __str__(self):
+                raise RuntimeError("broken __str__")
+
+        new_base()
+        self.app = app = gui.App()
+        logger = logging.getLogger("XDownloader")
+        bad = (("an argument that cannot be printed", "bad: %s", (Unprintable(),)),
+               ("fewer arguments than the message needs", "bad: %s %s", ("one",)))
+        with mock.patch.object(logging.Handler, "handleError") as reported:     # logging's own report of such a record
+            for n, (case, message, args) in enumerate(bad):
+                logger.info(message, *args)
+                marker = f"still-working-{n}"
+                logger.info(marker)
+                self.check(pump(app, lambda marker=marker: marker in app._log_box.get("1.0", "end")),
+                           f"the lines after {case} are still shown")
+        self.check(reported.called, "the records were reported the way logging reports them")
 
     def test_language_switch_and_persistence_across_restart(self):
         base = new_base()
@@ -401,48 +412,6 @@ class TestGui(unittest.TestCase):
                    "reopened app execution log starts in Chinese")
         app2._on_closing()
         self.app = None
-
-    def test_custom_directory_chooser_dialog(self):
-        base = new_base()
-        sub1 = os.path.join(base, "folder_a")
-        sub2 = os.path.join(base, "folder_b")
-        os.makedirs(sub1, exist_ok=True)
-        os.makedirs(sub2, exist_ok=True)
-
-        self.app = app = gui.App()
-        pump(app, lambda: app._start_btn.cget("state") == "normal", 10)
-
-        # 1. Dialog appearance and dark theme matching UI
-        cdlg = gui.DirectoryChooserDialog(app, initialdir=base)
-        self.check(cdlg.cget("fg_color") == gui.Theme.BG, "dialog background matches Theme.BG")
-        self.check(cdlg._list_frame.cget("fg_color") == gui.Theme.BOX_BG, "list background matches Theme.BOX_BG")
-        pump(app, timeout=0.2)
-
-        # 2. Directory contents listed
-        folder_names = [b.cget("text") for b in cdlg._folder_buttons]
-        self.check(any("folder_a" in n for n in folder_names), "folder_a listed in dialog")
-        self.check(any("folder_b" in n for n in folder_names), "folder_b listed in dialog")
-
-        # 3. Navigate into subfolder
-        cdlg._navigate_to(sub1)
-        self.check(cdlg._current_path == sub1, "navigated into folder_a")
-        self.check(cdlg._path_entry.get() == sub1, "path entry reflects folder_a")
-
-        # 4. Navigate up
-        cdlg._on_up()
-        self.check(cdlg._current_path == base, "navigated up back to base")
-
-        # 5. Select directory
-        cdlg._on_select()
-        self.check(cdlg.result == base, "selected base directory confirmed")
-        cdlg.destroy()
-
-        # 6. Cancellation returns empty string
-        cdlg2 = gui.DirectoryChooserDialog(app, initialdir=base)
-        pump(app, timeout=0.2)
-        cdlg2._on_cancel()
-        self.check(cdlg2.result == "", "cancelling custom dialog returns empty string")
-        cdlg2.destroy()
 
 
 @unittest.skipUnless(HAS_DISPLAY, "needs a display")
@@ -545,7 +514,7 @@ class TestMessageBoxFitsItsText(Base):
         self.addCleanup(close)
 
     def box(self, message):
-        box = self.gui.CustomMessageBox(self.app, "T", message, mode="askyesno")
+        box = self.gui.CustomMessageBox(self.app, "T", message, yes_no=True)
         self.addCleanup(box.destroy)
         for _ in range(10):
             box.update()

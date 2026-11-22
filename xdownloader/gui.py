@@ -3,12 +3,12 @@ import logging
 import os
 import platform
 import queue
-import shutil
 import signal
 import subprocess
 import sys
 import threading
 import tkinter as tk
+from tkinter import filedialog
 
 import customtkinter as ctk
 
@@ -35,6 +35,12 @@ class Theme:
     BTN_HOVER = "#272C30"
     ACCENT = "#FFFFFF"
     ACCENT_HOVER = "#D9D9D9"
+    ON_ACCENT = "#000000"           # text on the white accent button
+    SIDEBAR_BG = "#0D0E10"          # settings sidebar and folder entry: darker than BOX_BG
+    NAV_TEXT = "#A0A5AB"            # inactive item of the settings sidebar
+    NAV_HOVER = "#1F2226"
+    MUTED = "#888888"               # small grey text under a setting
+    HINT = "#555555"                # the faint status line under the folder entry
     CORNER_RADIUS = 8
 
     FONT_CANDIDATES = (
@@ -139,6 +145,10 @@ class GUILogHandler(logging.Handler):
 
     def emit(self, record):
         try:
+            # A message that does not fit its arguments, or an argument that cannot be printed, fails here, in the
+            # thread that logged it, reported the way logging does (handleError). Queued, it would fail in drain(), in
+            # the Tk loop, and end that loop (_poll_ui).
+            record.getMessage()
             exc_text = record.exc_text
             if not exc_text and record.exc_info:
                 fmt = self.formatter or logging.Formatter()
@@ -215,10 +225,10 @@ class _Dialog(ctk.CTkToplevel):
     _MIN_SIZE: tuple[int, int] | None = None     # None: fixed size
     _GROWS = False                               # True: the content sets the height (never less than _H), width is fixed
     _MODAL = True
+    _grab_id = None                              # the pending after() of _try_grab, while there is one
 
     def __init__(self, parent, title: str):
         super().__init__(parent)
-        self._grab_id = None
         self.title(title)
         if self._GROWS:
             # No geometry() call: the window takes the size its content asks for, but not less than _W x _H.
@@ -262,7 +272,7 @@ class _Dialog(ctk.CTkToplevel):
                     pass   # The application was destroyed in the meantime.
 
     def destroy(self):
-        if getattr(self, "_grab_id", None) is not None:
+        if self._grab_id is not None:
             try:
                 self.after_cancel(self._grab_id)
             except tk.TclError:
@@ -275,7 +285,7 @@ class _Dialog(ctk.CTkToplevel):
 class CustomMessageBox(_Dialog):
     _GROWS = True       # a long message (a folder path in an error) needs more than 200 px
 
-    def __init__(self, parent, title, message, mode="info"):
+    def __init__(self, parent, title, message, yes_no=False):
         super().__init__(parent, title)
         self.result = None
 
@@ -287,7 +297,7 @@ class CustomMessageBox(_Dialog):
         btn_frame = ctk.CTkFrame(self, fg_color="transparent")
         btn_frame.pack(side="bottom", pady=(0, 20))
 
-        if mode == "askyesno":
+        if yes_no:
             outline_button(btn_frame, t("btn_yes"), self._on_yes, 80, 30).pack(side="left", padx=10)
             outline_button(btn_frame, t("btn_no"), self._on_no, 80, 30).pack(side="right", padx=10)
         else:
@@ -308,270 +318,21 @@ class CustomMessageBox(_Dialog):
         return self.result
 
 
-# --- Custom Directory Chooser Dialog ---
-class DirectoryChooserDialog(_Dialog):
-    _W, _H = 680, 480
-    _MIN_SIZE = (580, 380)
-
-    def __init__(self, parent, initialdir: str = "", title: str = ""):
-        super().__init__(parent, title or t("dlg_select_dir"))
-        self.result = ""
-        initial = Config.resolve_path(initialdir) if initialdir else Config.BASE_PATH
-        self._current_path = initial if os.path.isdir(initial) else Config.BASE_PATH
-        self._selected_path = self._current_path
-        self._folder_buttons: list[ctk.CTkButton] = []
-
-        self._build_layout()
-        self._navigate_to(self._current_path)
-
-        self.protocol("WM_DELETE_WINDOW", self._on_cancel)
-
-    def _build_layout(self):
-        # 1. Top bar: Up, Path entry, Go
-        top_bar = ctk.CTkFrame(self, fg_color="transparent")
-        top_bar.pack(fill="x", padx=16, pady=(16, 8))
-
-        outline_button(top_bar, "▲ " + t("btn_up"), self._on_up, width=75, height=32).pack(side="left", padx=(0, 6))
-
-        self._path_entry = ctk.CTkEntry(
-            top_bar, font=Theme.font(12), fg_color=Theme.BOX_BG,
-            text_color=Theme.TEXT, border_color=Theme.BORDER, border_width=1,
-            corner_radius=Theme.CORNER_RADIUS, height=32,
-        )
-        self._path_entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
-        self._path_entry.bind("<Return>", lambda e: self._on_path_entered())
-
-        outline_button(top_bar, "➔", self._on_path_entered, width=36, height=32).pack(side="left")
-
-        # 2. Main area: Quick bookmarks sidebar + Directory list
-        main_frame = ctk.CTkFrame(self, fg_color="transparent")
-        main_frame.pack(fill="both", expand=True, padx=16, pady=4)
-
-        sidebar = ctk.CTkFrame(
-            main_frame, width=120, fg_color="#0D0E10",
-            border_color=Theme.BORDER, border_width=1,
-            corner_radius=Theme.CORNER_RADIUS,
-        )
-        sidebar.pack(side="left", fill="y", padx=(0, 8))
-        sidebar.pack_propagate(False)
-
-        shortcuts = [
-            (t("shortcut_home"), os.path.expanduser("~")),
-            (t("shortcut_downloads"), self._find_user_dir("Downloads", "下載")),
-            (t("shortcut_documents"), self._find_user_dir("Documents", "文件")),
-            (t("shortcut_desktop"), self._find_user_dir("Desktop", "桌面")),
-        ]
-
-        ctk.CTkLabel(
-            sidebar, text=t("section_places"), font=Theme.font(11, bold=True),
-            text_color="#71767B", anchor="w",
-        ).pack(fill="x", padx=10, pady=(12, 6))
-
-        for label, path in shortcuts:
-            if path and os.path.isdir(path):
-                ctk.CTkButton(
-                    sidebar, text=label, font=Theme.font(12),
-                    anchor="w", height=30, fg_color="transparent",
-                    text_color="#A0A5AB", hover_color="#1F2226",
-                    corner_radius=Theme.CORNER_RADIUS,
-                    command=lambda p=path: self._navigate_to(p),
-                ).pack(fill="x", padx=6, pady=2)
-
-        self._list_frame = ctk.CTkScrollableFrame(
-            main_frame, fg_color=Theme.BOX_BG,
-            border_color=Theme.BORDER, border_width=1,
-            corner_radius=Theme.CORNER_RADIUS,
-        )
-        self._list_frame.pack(side="right", fill="both", expand=True)
-
-        # 3. Bottom action bar: selected path status + Cancel & Select buttons
-        bottom_bar = ctk.CTkFrame(self, fg_color="transparent")
-        bottom_bar.pack(fill="x", padx=16, pady=(8, 16))
-
-        self._status_lbl = ctk.CTkLabel(
-            bottom_bar, text="", font=Theme.font(11),
-            text_color="#71767B", anchor="w",
-        )
-        self._status_lbl.pack(side="left", fill="x", expand=True, padx=(0, 10))
-
-        outline_button(bottom_bar, t("btn_cancel"), self._on_cancel, width=80, height=32).pack(side="right", padx=(8, 0))
-        ctk.CTkButton(
-            bottom_bar, text=t("btn_select"), font=Theme.font(13),
-            fg_color=Theme.TEXT, text_color=Theme.BG, hover_color=Theme.ACCENT_HOVER,
-            corner_radius=Theme.CORNER_RADIUS, width=100, height=32,
-            command=self._on_select,
-        ).pack(side="right")
-
-    @staticmethod
-    def _find_user_dir(*names: str) -> str:
-        home = os.path.expanduser("~")
-        for n in names:
-            p = os.path.join(home, n)
-            if os.path.isdir(p):
-                return p
-        return ""
-
-    def _on_up(self):
-        parent = os.path.dirname(self._current_path)
-        if parent and parent != self._current_path and os.path.isdir(parent):
-            self._navigate_to(parent)
-
-    def _on_path_entered(self):
-        raw = self._path_entry.get().replace("\x00", "").strip()
-        target = Config.resolve_path(raw) if raw else Config.BASE_PATH
-        if os.path.isdir(target):
-            self._navigate_to(target)
-        else:
-            self._path_entry.delete(0, "end")
-            self._path_entry.insert(0, self._current_path)
-
-    def _navigate_to(self, target: str):
-        if not self.winfo_exists() or not os.path.isdir(target):
-            return
-        self._current_path = os.path.abspath(target)
-        self._selected_path = self._current_path
-        self._path_entry.delete(0, "end")
-        self._path_entry.insert(0, self._current_path)
-        self._status_lbl.configure(text=self._current_path)
-        self._folder_buttons.clear()
-
-        for w in self._list_frame.winfo_children():
-            w.destroy()
-
-        try:
-            with os.scandir(self._current_path) as it:
-                entries = sorted(
-                    [e.name for e in it if e.is_dir(follow_symlinks=True) and not e.name.startswith(".")],
-                    key=lambda s: s.lower(),
-                )
-        except OSError:
-            ctk.CTkLabel(
-                self._list_frame, text=t("msg_permission_denied"),
-                font=Theme.font(12), text_color="#FFADAD", anchor="w",
-            ).pack(fill="x", padx=12, pady=12)
-            return
-
-        if not entries:
-            ctk.CTkLabel(
-                self._list_frame, text=t("msg_empty_directory"),
-                font=Theme.font(12), text_color="#71767B", anchor="w",
-            ).pack(fill="x", padx=12, pady=12)
-            return
-
-        for name in entries:
-            full = os.path.join(self._current_path, name)
-            btn = ctk.CTkButton(
-                self._list_frame, text=f"📁  {name}",
-                anchor="w", height=32, font=Theme.font(12),
-                fg_color="transparent", hover_color=Theme.BTN_HOVER,
-                text_color=Theme.TEXT, corner_radius=Theme.CORNER_RADIUS,
-            )
-            btn.configure(command=lambda p=full, b=btn: self._on_folder_click(p, b))
-            btn.bind("<Double-Button-1>", lambda e, p=full: self.after_idle(self._navigate_to, p))
-            btn.pack(fill="x", padx=4, pady=1)
-            self._folder_buttons.append(btn)
-
-    def _on_folder_click(self, path: str, clicked_btn: ctk.CTkButton | None = None):
-        self._selected_path = path
-        self._status_lbl.configure(text=path)
-        for b in self._folder_buttons:
-            b.configure(fg_color="#1F2226" if b is clicked_btn else "transparent")
-
-    def _on_select(self):
-        self.result = self._selected_path or self._current_path
-        self.destroy()
-
-    def _on_cancel(self):
-        self.result = ""
-        self.destroy()
-
-    def show(self) -> str:
-        self.wait_window()
-        return self.result
-
-
-def _run_without_freezing(parent, cmd: list[str]) -> subprocess.CompletedProcess | None:
-    """subprocess.run(cmd) on a worker thread while the Tk event loop keeps running.
-
-    Run directly, the GUI froze for as long as the external dialog stayed open (no repaints, no log
-    updates, and the window manager may offer to kill the "not responding" app). The wait is on a hidden
-    proxy window: wait_window() also returns if the app is closed meanwhile (wait_variable() would hang
-    forever); the result is then None.
-    """
-    box = {}
-
-    def work():
-        try:
-            # surrogateescape: a folder name that is not valid UTF-8 (Windows archives) must reach
-            # _apply_dir, which explains it; a strict decode failed here and the dialog silently did nothing.
-            box["res"] = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                        text=True, errors="surrogateescape", check=False, env=host_env())
-        except OSError as e:
-            box["err"] = e
-
-    worker = threading.Thread(target=work, daemon=True)
-    proxy = tk.Toplevel(parent)
-    proxy.withdraw()
-    pending = None
-
-    def poll():
-        nonlocal pending
-        if worker.is_alive():
-            pending = proxy.after(50, poll)
-        else:
-            pending = None
-            proxy.destroy()
-
-    def on_destroy(_event):
-        # Destroyed early (a window was closed meanwhile): a timer left behind would call a deleted command.
-        if pending is not None:
-            proxy.tk.call("after", "cancel", pending)
-
-    proxy.bind("<Destroy>", on_destroy)
-    worker.start()
-    pending = proxy.after(50, poll)
-    parent.wait_window(proxy)
-    if "err" in box:
-        raise box["err"]
-    return box.get("res")
-
-
-def _ask_directory(parent, initialdir: str, title: str) -> str:
-    """Open the system native directory chooser (zenity/kdialog on Linux), with dark Tk fallback."""
-    choosers = (    # tried in order; to support another tool, add its command line here
-        ["zenity", "--file-selection", "--directory", f"--title={title}",
-         f"--filename={os.path.join(initialdir, '')}"],
-        ["kdialog", "--getexistingdirectory", initialdir, "--title", title],
-    )
-    for cmd in choosers:
-        if not shutil.which(cmd[0]):
-            continue
-        try:
-            res = _run_without_freezing(parent, cmd)
-        except OSError:
-            continue
-        if res is None:              # the application was closed while the dialog was open
-            return ""
-        if res.returncode == 0:
-            return res.stdout.rstrip("\r\n")
-        if res.returncode == 1:      # cancelled
-            return ""
-    return DirectoryChooserDialog(parent, initialdir=initialdir, title=title).show()
-
-
 # --- Settings Dialog ---
 class SettingsDialog(_Dialog):
     _W, _H = 820, 520
     _MIN_SIZE = (720, 440)
     _MODAL = False
 
-    def __init__(self, parent, logger: logging.Logger | None = None):
+    def __init__(self, parent, logger: logging.Logger):
         super().__init__(parent, t("settings_title"))
         self._logger = logger
         self._active_tab = "General"
         self._nav_buttons: dict[str, ctk.CTkButton] = {}
         self._applying_dir = False
         self._browsing = False
+        self._dir_entry = None           # widgets of the General tab: there only while that tab is displayed
+        self._status_lbl = None
 
         self.grid_columnconfigure(0, weight=0, minsize=140)
         self.grid_columnconfigure(1, weight=0, minsize=1)
@@ -590,11 +351,11 @@ class SettingsDialog(_Dialog):
         self.destroy()
 
     def _downloading(self) -> bool:
-        return getattr(self.master, "_is_downloading", False)
+        return self.master._is_downloading
 
     def _set_dir_entry(self, text: str):
         """Shows *text* in the folder entry (only exists while the General tab is displayed)."""
-        if hasattr(self, "_dir_entry") and self._dir_entry.winfo_exists():
+        if _alive(self._dir_entry):
             self._dir_entry.delete(0, "end")
             self._dir_entry.insert(0, text)
 
@@ -611,8 +372,7 @@ class SettingsDialog(_Dialog):
         """Config.save_settings(), reporting a failure (the change then lasts only until the app closes)."""
         if Config.save_settings():
             return True
-        if self._logger:
-            self._logger.error("Cannot save %s: the change lasts only until the app is closed.", Config.SETTINGS_FILE)
+        self._logger.error("Cannot save %s: the change lasts only until the app is closed.", Config.SETTINGS_FILE)
         return False
 
     def _refuse_while_downloading(self, message_key: str, undo) -> bool:
@@ -626,7 +386,7 @@ class SettingsDialog(_Dialog):
     def _commit_pending_dir(self) -> bool:
         """Applies a folder that was typed but not confirmed yet. False if it was refused (the user has been told why):
         whatever was about to use the download folder must not go on with the old one."""
-        if hasattr(self, "_dir_entry") and self._dir_entry.winfo_exists():
+        if _alive(self._dir_entry):
             if self._downloading():
                 self._restore_dir_entry()
                 return True
@@ -637,7 +397,7 @@ class SettingsDialog(_Dialog):
         return True
 
     def _build_sidebar(self):
-        sidebar = ctk.CTkFrame(self, width=140, corner_radius=0, fg_color="#0D0E10", border_width=0)
+        sidebar = ctk.CTkFrame(self, width=140, corner_radius=0, fg_color=Theme.SIDEBAR_BG, border_width=0)
         sidebar.grid(row=0, column=0, sticky="nsew")
         sidebar.pack_propagate(False)
         sidebar.grid_propagate(False)
@@ -655,8 +415,8 @@ class SettingsDialog(_Dialog):
             btn = ctk.CTkButton(
                 sidebar, text=t(f"tab_{key.lower()}"), font=Theme.font(13),
                 anchor="w", width=60, height=36, corner_radius=Theme.CORNER_RADIUS,
-                fg_color="transparent", text_color="#A0A5AB",
-                hover_color="#1F2226",
+                fg_color="transparent", text_color=Theme.NAV_TEXT,
+                hover_color=Theme.NAV_HOVER,
                 command=lambda k=key: self._show_tab(k)
             )
             btn.pack(fill="x", padx=10, pady=2)
@@ -696,7 +456,7 @@ class SettingsDialog(_Dialog):
         left.grid(row=0, column=0, sticky="w")
         ctk.CTkLabel(left, text=title, font=Theme.font(13, bold=True), text_color=Theme.TEXT, anchor="w").pack(anchor="w")
         if subtitle:
-            ctk.CTkLabel(left, text=subtitle, font=Theme.font(11), text_color="#888888", anchor="w").pack(anchor="w", pady=(2, 0))
+            ctk.CTkLabel(left, text=subtitle, font=Theme.font(11), text_color=Theme.MUTED, anchor="w").pack(anchor="w", pady=(2, 0))
         return row
 
     def _show_tab(self, tab_key: str):
@@ -706,7 +466,7 @@ class SettingsDialog(_Dialog):
             active = (k == tab_key)
             btn.configure(
                 fg_color=Theme.BOX_BG if active else "transparent",
-                text_color=Theme.TEXT if active else "#A0A5AB",
+                text_color=Theme.TEXT if active else Theme.NAV_TEXT,
                 font=Theme.font(13, bold=active),
             )
 
@@ -742,7 +502,7 @@ class SettingsDialog(_Dialog):
 
         self._dir_entry = ctk.CTkEntry(
             entry_frame, font=Theme.font(12),
-            fg_color="#0D0E10", text_color=Theme.TEXT,
+            fg_color=Theme.SIDEBAR_BG, text_color=Theme.TEXT,
             border_color=Theme.BORDER, border_width=1, height=34,
             corner_radius=Theme.CORNER_RADIUS
         )
@@ -753,7 +513,7 @@ class SettingsDialog(_Dialog):
 
         self._status_lbl = ctk.CTkLabel(
             storage_card, text=t("status_autosaved_default"),
-            font=Theme.font(10), text_color="#555555", anchor="w"
+            font=Theme.font(10), text_color=Theme.HINT, anchor="w"
         )
         self._status_lbl.pack(fill="x", padx=16, pady=(0, 12))
 
@@ -813,7 +573,7 @@ class SettingsDialog(_Dialog):
         Typed text is expanded and trimmed like in a shell; a folder that was chosen (*exact*: Browse, Default) is a
         real path and is taken as it is, so a name that yt-dlp would change is refused below instead of being quietly
         replaced by its trimmed look-alike."""
-        if getattr(self, "_applying_dir", False):
+        if self._applying_dir:
             return False
         self._applying_dir = True
         try:
@@ -825,7 +585,7 @@ class SettingsDialog(_Dialog):
                     os.makedirs(path, exist_ok=True)
                 except (OSError, ValueError) as e:
                     self._restore_dir_entry()
-                    CustomMessageBox(self, t("dlg_error"), t("msg_dir_create_failed", error=e), mode="error").show()
+                    CustomMessageBox(self, t("dlg_error"), t("msg_dir_create_failed", error=e)).show()
                     return False
             problem = folder_problem(path)
             if problem:
@@ -836,33 +596,33 @@ class SettingsDialog(_Dialog):
                     message = t("msg_dir_bad_name", path=shown)
                 else:
                     message = t("msg_dir_not_writable", error=problem[1])
-                CustomMessageBox(self, t("dlg_error"), message, mode="error").show()
+                CustomMessageBox(self, t("dlg_error"), message).show()
                 return False
             Config.DOWNLOAD_DIR = path
             Config.MISSING_DOWNLOAD_DIR = None        # an explicit choice replaces a folder that was missing
             saved = self._save_settings()
             self._set_dir_entry(path)
-            if hasattr(self, "_status_lbl") and self._status_lbl.winfo_exists():
+            if _alive(self._status_lbl):
                 self._status_lbl.configure(text=t("status_autosaved_path", path=Config.DOWNLOAD_DIR) if saved
                                            else t("status_save_failed"))
-            if self._logger:
-                self._logger.info("Download folder set to: %s", Config.DOWNLOAD_DIR)
+            self._logger.info("Download folder set to: %s", Config.DOWNLOAD_DIR)
             return True
         finally:
             self._applying_dir = False
 
     def _on_browse(self):
-        if getattr(self, "_browsing", False):
+        if self._browsing:
             return
         if self._refuse_while_downloading("msg_dir_change_busy", self._restore_dir_entry):
             return
-        curr = (self._dir_entry.get().strip() if hasattr(self, "_dir_entry") and self._dir_entry.winfo_exists() else "") or Config.DOWNLOAD_DIR
+        curr = (self._dir_entry.get().strip() if _alive(self._dir_entry) else "") or Config.DOWNLOAD_DIR
         initial = Config.resolve_path(curr)
         if not os.path.isdir(initial):
             initial = Config.BASE_PATH
         self._browsing = True
         try:
-            chosen = _ask_directory(self, initial, t("dlg_select_dir"))
+            # Tk's own chooser: cancelling it returns an empty string or an empty tuple, so test for truth, not for "".
+            chosen = filedialog.askdirectory(parent=self, initialdir=initial, title=t("dlg_select_dir"))
         finally:
             self._browsing = False
         if chosen and self.winfo_exists():
@@ -893,16 +653,16 @@ class SettingsDialog(_Dialog):
             pass
 
     def _on_focus_out(self):
-        if getattr(self, "_browsing", False) or getattr(self, "_applying_dir", False):
+        if self._browsing or self._applying_dir:
             return
-        if hasattr(self, "_dir_entry") and self._dir_entry.winfo_exists():
+        if _alive(self._dir_entry):
             raw = self._dir_entry.get()
             target = Config.resolve_path(raw)
             if target != Config.DOWNLOAD_DIR and not os.path.isdir(target):
                 # Moving the focus (half-typed path, Alt+Tab) must not create folders: that left empty
                 # folders behind and saved them as the download folder. A new folder is created by an
                 # explicit action: Enter, Browse, closing the page, switching tabs or starting a download.
-                if hasattr(self, "_status_lbl") and self._status_lbl.winfo_exists():
+                if _alive(self._status_lbl):
                     self._status_lbl.configure(text=t("status_folder_pending"))
                 return
             if target != Config.DOWNLOAD_DIR or not os.path.isdir(Config.DOWNLOAD_DIR):
@@ -911,7 +671,7 @@ class SettingsDialog(_Dialog):
                 self._restore_dir_entry()
 
     def _on_save(self):
-        if hasattr(self, "_dir_entry") and self._dir_entry.winfo_exists():
+        if _alive(self._dir_entry):
             self._apply_dir(self._dir_entry.get())
 
     def _on_retry_change(self, value: str):
@@ -923,8 +683,7 @@ class SettingsDialog(_Dialog):
             if 1 <= val <= 10:
                 Config.MAX_RETRIES = val
                 self._save_settings()
-                if self._logger:
-                    self._logger.info("Max attempts set to: %d", Config.MAX_RETRIES)
+                self._logger.info("Max attempts set to: %d", Config.MAX_RETRIES)
         except ValueError:
             pass
 
@@ -935,8 +694,7 @@ class SettingsDialog(_Dialog):
         if value in Config.SUPPORTED_FORMATS:
             Config.MERGE_FORMAT = value
             self._save_settings()
-            if self._logger:
-                self._logger.info("Merge format set to: %s", Config.MERGE_FORMAT)
+            self._logger.info("Merge format set to: %s", Config.MERGE_FORMAT)
 
     def _refresh_language(self):
         self.title(t("settings_title"))
@@ -952,11 +710,9 @@ class SettingsDialog(_Dialog):
         self._commit_pending_dir()
         Config.LANGUAGE = new_lang
         self._save_settings()
-        if self._logger:
-            self._logger.info("Language set to: %s", LANGUAGE_LABELS.get(Config.LANGUAGE, Config.LANGUAGE))
+        self._logger.info("Language set to: %s", LANGUAGE_LABELS.get(Config.LANGUAGE, Config.LANGUAGE))
         self._refresh_language()
-        if hasattr(self.master, "refresh_language"):
-            self.master.refresh_language()
+        self.master.refresh_language()
 
 
 # --- App ---
@@ -982,6 +738,8 @@ class App(ctk.CTk):
         self._closing = False
         self._confirming = False   # True when the exit-confirmation dialog is open.
         self._poll_id = None
+        self._gui_handler = None         # the log handler of the window, made by _init_logger()
+        self._prev_handlers = {}         # signal -> the handler it had before _install_signal_handlers()
         self._settings_window = None     # child windows / popup menu while open
         self._log_window = None
         self._custom_menu = None
@@ -993,7 +751,7 @@ class App(ctk.CTk):
         try:
             self._init_logger()
         except OSError as e:        # the log file cannot be opened: e.g. left by a run with sudo, like the lock file
-            CustomMessageBox(self, t("dlg_startup_failed"), t("msg_log_failed", error=e), mode="error").show()
+            CustomMessageBox(self, t("dlg_startup_failed"), t("msg_log_failed", error=e)).show()
             self._shutdown_ui()
             sys.exit(1)
         self._poll_ui()
@@ -1004,7 +762,7 @@ class App(ctk.CTk):
         except OSError as e:
             locked, message = False, t("msg_lock_failed", error=e)
         if not locked:
-            CustomMessageBox(self, t("dlg_startup_failed"), message, mode="error").show()
+            CustomMessageBox(self, t("dlg_startup_failed"), message).show()
             self._shutdown_ui()
             sys.exit(1)
 
@@ -1036,13 +794,12 @@ class App(ctk.CTk):
 
         Only signals still at their default action are taken over: nohup / '&' may have made them ignored.
         """
-        self._prev_handlers = {}
         for sig in (signal.SIGTERM, signal.SIGINT):
             if signal.getsignal(sig) in (signal.SIG_DFL, signal.default_int_handler):
                 self._prev_handlers[sig] = signal.signal(sig, self._on_signal)
 
     def _restore_signal_handlers(self):
-        for sig, prev in getattr(self, "_prev_handlers", {}).items():
+        for sig, prev in self._prev_handlers.items():
             if signal.getsignal(sig) == self._on_signal:
                 signal.signal(sig, prev)
         self._prev_handlers = {}
@@ -1074,8 +831,7 @@ class App(ctk.CTk):
                 fn(*args)
             except Exception:
                 self._logger.exception("UI callback failed")
-        if hasattr(self, "_gui_handler"):
-            self._gui_handler.drain()
+        self._gui_handler.drain()
         if not self._closing:
             try:
                 self._poll_id = self.after(self._POLL_MS, self._poll_ui)
@@ -1091,12 +847,11 @@ class App(ctk.CTk):
             except tk.TclError:
                 pass
             self._poll_id = None
-        if hasattr(self, "_progress"):
-            try:
-                self._progress.stop()
-            except Exception:
-                pass
-        if hasattr(self, "_gui_handler"):
+        try:
+            self._progress.stop()
+        except Exception:
+            pass
+        if self._gui_handler:           # not made yet when the log file could not be opened
             self._logger.removeHandler(self._gui_handler)
         try:
             # Cancel the Tcl timer only: Misc.after_cancel() also deletes the Tcl command that a
@@ -1167,7 +922,7 @@ class App(ctk.CTk):
                 answer = CustomMessageBox(
                     self, t("dlg_warning"),
                     t("msg_force_close"),
-                    mode="askyesno"
+                    yes_no=True
                 ).show()
             finally:
                 self._confirming = False
@@ -1189,8 +944,7 @@ class App(ctk.CTk):
         ProcessManager.kill_all()
 
         self._logger.info("Application closed.")
-        if hasattr(self, "_lock"):
-            self._lock.release()
+        self._lock.release()
         self._shutdown_ui()
 
     # --- Layout ---
@@ -1265,7 +1019,7 @@ class App(ctk.CTk):
         self._start_btn = ctk.CTkButton(
             frame, text=t("btn_download"), width=148, height=44,
             font=Theme.font(14, bold=True),
-            fg_color=Theme.ACCENT, hover_color=Theme.ACCENT_HOVER, text_color="#000000",
+            fg_color=Theme.ACCENT, hover_color=Theme.ACCENT_HOVER, text_color=Theme.ON_ACCENT,
             corner_radius=Theme.CORNER_RADIUS,
             command=self._on_start_download
         )
@@ -1303,8 +1057,7 @@ class App(ctk.CTk):
         self._clear_log_btn.configure(text=t("btn_clear"))
         if _alive(self._log_window):
             self._log_window.title(t("log_expanded_title"))
-        if hasattr(self, "_gui_handler"):
-            self._gui_handler.refresh_language()
+        self._gui_handler.refresh_language()
 
     # --- Logger ---
     def _init_logger(self):
@@ -1413,12 +1166,7 @@ class App(ctk.CTk):
         self._settings_window = SettingsDialog(self, logger=self._logger)
 
     def _on_clear_log(self):
-        if hasattr(self, "_gui_handler"):
-            self._gui_handler.clear()
-        else:
-            self._log_box.configure(state="normal")
-            self._log_box.delete("1.0", "end")
-            self._log_box.configure(state="disabled")
+        self._gui_handler.clear()
 
     def _on_expand_log(self):
         if _alive(self._log_window):

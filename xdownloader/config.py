@@ -149,6 +149,3 @@ class Config:
             return True
         except (OSError, ValueError):       # ValueError: a path that is not valid UTF-8
             return False
-
-
-Config.load_settings()

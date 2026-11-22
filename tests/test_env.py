@@ -25,6 +25,14 @@ class TestEnvManager(Base):
         self.assertTrue(EnvManager(self.log).check_all())
         self.assertTrue(os.access(Config.YT_DLP_EXE, os.X_OK))
 
+    def test_a_file_too_small_to_be_a_program_is_fetched_again(self):
+        with open(Config.YT_DLP_EXE, "wb") as f:
+            f.write(b"tiny")
+        os.chmod(Config.YT_DLP_EXE, 0o755)
+        fetched = []
+        self.assertTrue(EnvManager(self.log)._ensure(Config.YT_DLP_EXE, "yt-dlp", lambda: fetched.append(1) or True))
+        self.assertEqual(fetched, [1])
+
     def test_download_failure_is_handled(self):
         # Taken first: on a host with an ffmpeg installed, check_all() switches Config.FFMPEG_EXE to it.
         leftovers = (Config.YT_DLP_EXE + ".tmp", Config.FFMPEG_EXE + ".tmp", Config.FFMPEG_ARCHIVE)

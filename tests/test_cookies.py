@@ -139,6 +139,19 @@ class TestCookies(Base):
         self.assertNotIn("None", content)
         self.assertIn("\t0\tct0\tB", content)
 
+    def test_a_cookie_with_a_tab_or_newline_is_left_out_of_the_export(self):
+        # It would split or break a line of the Netscape file, and yt-dlp would read the wrong columns.
+        prof = make_firefox_profile(self.home, "d.default", [
+            ("auth_token", "A", ".x.com"), ("ct0", "B", ".x.com"),
+            ("tab", "a\tb", ".x.com"), ("newline", "a\nb", ".x.com"), ("crlf", "a\r\nb", ".x.com")])
+        exported = os.path.join(self.base, "exported.txt")
+        self.assertTrue(BrowserCookieManager(self.log, sites.X)._export_firefox_cookies(Path(prof) / "cookies.sqlite",
+                                                                                        exported))
+        with open(exported, encoding="utf-8") as f:
+            rows = [line.split("\t") for line in f.read().splitlines() if line and not line.startswith("#")]
+        self.assertEqual([len(row) for row in rows], [7, 7])
+        self.assertEqual({row[5] for row in rows}, {"auth_token", "ct0"})
+
     def test_chromium_profile_detection(self):
         cfg = os.path.join(self.home, ".config")
         # Chrome installed but not logged in, Brave logged in on "Profile 2"
@@ -204,6 +217,14 @@ class TestCookies(Base):
 
     def test_guest_mode(self):
         self.install_fake_tools()
+        m = BrowserCookieManager(self.log, sites.X)
+        self.assertFalse(m.ensure_cookies())
+        self.assertEqual(m.get_cookie_args(), [])
+
+    def test_a_cookies_file_that_is_not_text_is_not_a_login(self):
+        self.install_fake_tools()
+        with open(cookies_path(), "wb") as f:
+            f.write(b"\xff\xfe\x00\x80" * 64)               # e.g. a browser's cookie database saved under this name
         m = BrowserCookieManager(self.log, sites.X)
         self.assertFalse(m.ensure_cookies())
         self.assertEqual(m.get_cookie_args(), [])

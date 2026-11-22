@@ -68,6 +68,16 @@ class TestFolderNamesThatYtDlpWouldChange(Base):
             self.assertEqual(Config.resolve_path("$XDL_TEST_VAR/videos"), os.path.join(self.base, "videos"))
             self.assertEqual(Config.resolve_path("${XDL_TEST_VAR}/v"), os.path.join(self.base, "v"))
 
+    def test_a_typed_path_always_becomes_an_absolute_path_without_nul(self):
+        for raw, expected in (
+            ("", self.base), ("  \t ", self.base), (None, self.base), (12345, self.base),   # nothing typed: the project folder
+            ("a\x00b", os.path.join(self.base, "ab")),                                      # a path cannot hold a NUL byte
+            ("~", os.path.expanduser("~")),
+            ("sub/dir", os.path.join(self.base, "sub", "dir")),                              # relative to the project, not the cwd
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(Config.resolve_path(raw), expected)
+
     @unittest.skipUnless(os.path.exists(REAL_YTDLP), "real yt-dlp not present")
     def test_the_real_yt_dlp_really_does_this(self):
         info = os.path.join(self.base, "info.json")
@@ -161,7 +171,7 @@ class TestSettingsPageRejectsUnusableFolders(Base):
         shown = self.shown
 
         class RecordingBox:
-            def __init__(self, parent, title, message, mode="info"):
+            def __init__(self, parent, title, message, yes_no=False):
                 shown.append(message)
 
             def show(self):
@@ -217,20 +227,27 @@ class TestSettingsPageRejectsUnusableFolders(Base):
         self.assertNotIn("\udca4", self.shown[0])                     # shown with replacement characters
 
     def test_browsing_to_a_folder_with_a_bad_name_explains_it(self):
-        # The chooser's output used to be decoded strictly: the worker thread died and "Browse" silently did nothing.
         bad = os.path.join(os.fsencode(self.base), b"browse-\xa4\xa4\xa4\xe5")
         os.mkdir(bad)
-        bindir = os.path.join(self.base, "bin")
-        os.makedirs(bindir)
-        with open(os.path.join(bindir, "zenity"), "wb") as f:
-            f.write(b"#!/bin/sh\nprintf '%s\\n' '" + bad + b"'\n")
-        os.chmod(os.path.join(bindir, "zenity"), 0o755)
-        with mock.patch.dict(os.environ, {"PATH": bindir + os.pathsep + os.environ["PATH"]}):
-            before = Config.DOWNLOAD_DIR
+        before = Config.DOWNLOAD_DIR
+        with mock.patch.object(self.gui.filedialog, "askdirectory", return_value=os.fsdecode(bad)):
             self.dialog._on_browse()
         self.assertEqual(Config.DOWNLOAD_DIR, before)
         self.assertEqual(len(self.shown), 1)                  # the user is told, not left wondering
         self.assertIn("browse-", self.shown[0])
+
+    def test_the_tk_folder_chooser_opens_and_can_be_closed(self):
+        # Not mocked: the chooser is a Tcl script of the bundled Tk (choosedir.tcl, tkfbox.tcl). A runtime rebuilt without
+        # them would make Browse raise, and nothing else would notice. Tcl makes the window, so ask Tcl for it.
+        def close_it():
+            for name in self.dialog.tk.splitlist(self.dialog.tk.call("winfo", "children", str(self.dialog))):
+                if "choosedir" in str(name).lower():
+                    self.dialog.tk.call("destroy", name)
+        self.dialog.after(500, close_it)
+        before = Config.DOWNLOAD_DIR
+        self.dialog._on_browse()
+        self.assertEqual(Config.DOWNLOAD_DIR, before)
+        self.assertEqual(self.shown, [])
 
     def test_losing_focus_does_not_create_a_folder(self):
         # Half-typed paths (or an Alt+Tab) used to create an empty folder and save it as the download folder.
@@ -303,49 +320,6 @@ class TestSettingsPageRejectsUnusableFolders(Base):
         self.assertEqual(Config.DOWNLOAD_DIR, target)
         self.assertTrue(os.path.isdir(target))
         self.assertEqual(self.shown, [])
-
-
-@unittest.skipUnless(HAS_DISPLAY, "needs a display")
-class TestFolderChooserDoesNotFreeze(Base):
-    """The native folder chooser (zenity) blocked the Tk event loop for as long as it stayed open."""
-
-    def setUp(self):
-        super().setUp()
-        import tkinter as tk
-        from xdownloader import gui
-        self.gui = gui
-        self.root = tk.Tk()
-
-        def destroy_root():
-            try:
-                self.root.destroy()
-            except tk.TclError:
-                pass
-        self.addCleanup(destroy_root)
-        bindir = os.path.join(self.base, "bin")
-        os.makedirs(bindir)
-        with open(os.path.join(bindir, "zenity"), "w") as f:
-            f.write("#!/bin/sh\nsleep 1\necho /chosen/dir\n")
-        os.chmod(os.path.join(bindir, "zenity"), 0o755)
-        patcher = mock.patch.dict(os.environ, {"PATH": bindir + os.pathsep + os.environ["PATH"]})
-        patcher.start()
-        self.addCleanup(patcher.stop)
-
-    def test_the_event_loop_keeps_running(self):
-        ticks = []
-
-        def tick():
-            ticks.append(1)
-            self.root.after(50, tick)
-        self.root.after(50, tick)
-        self.assertEqual(self.gui._ask_directory(self.root, self.base, "x"), "/chosen/dir")
-        self.assertGreater(len(ticks), 5)        # about 20 during the 1 s dialog; it used to be 0
-
-    def test_closing_the_app_meanwhile_does_not_hang(self):
-        self.root.after(200, self.root.destroy)
-        started = time.time()
-        self.assertEqual(self.gui._ask_directory(self.root, self.base, "x"), "")
-        self.assertLess(time.time() - started, 5)
 
 
 class TestTemporarilyMissingDownloadFolder(Base):
@@ -430,7 +404,7 @@ class TestChosenFolderIsTakenExactly(Base):
             pass
 
     def browse(self, folder):
-        with mock.patch.object(self.gui, "_ask_directory", return_value=folder), \
+        with mock.patch.object(self.gui.filedialog, "askdirectory", return_value=folder), \
                 mock.patch.object(self.gui, "CustomMessageBox") as box:
             self.dialog._on_browse()
         return box

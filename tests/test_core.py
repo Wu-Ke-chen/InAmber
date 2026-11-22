@@ -52,11 +52,8 @@ class TestDownloaderCore(Base):
         self.cm._cookie_args = ["--cookies", cookies_path()]
 
     def test_success_and_command_shape(self):
-        hooks = []
         core = DownloaderCore(self.log, {sites.X.name: self.cm})
-        core.add_post_hook(hooks.append)
         self.assertTrue(core.run("https://x.com/u/status/1/video/1?ok=1"))
-        self.assertEqual(hooks, ["https://x.com/u/status/1"])
         args = self.calls()[0].split()
         self.assertIn("-S", args)
         self.assertEqual(args[args.index("-S") + 1], Config.FORMAT_SORT)
@@ -101,8 +98,6 @@ class TestDownloaderCore(Base):
         custom_target = os.path.join(self.base, "target_folder")
         Config.DOWNLOAD_DIR = custom_target
         core = DownloaderCore(self.log, {sites.X.name: self.cm})
-        core.prepare(["https://x.com/u/status/100"])
-        self.assertTrue(os.path.isdir(custom_target))  # auto-created in prepare()
         self.assertTrue(core.run("https://x.com/u/status/100?ok=1"))
         args = self.calls()[-1].split()
         self.assertIn("-P", args)
@@ -297,7 +292,7 @@ class TestAFailedDownloadLogsWhatWentWrongNotItsProgress(Base):
         Config.MAX_RETRIES = 1
         prefix = self.serve()
         local = sites.Site(name="Loopback", url_prefixes=(prefix,), cookie_domains=("127.0.0.1",), login_cookie="sid",
-                           required_cookies=("sid",), probe_url=prefix)
+                           required_cookies=("sid",), probe_url=prefix, cookies_name="cookies_127.0.0.1.txt")
         mgr = BrowserCookieManager(self.log, local)
         mgr._cookie_args = []
         core = DownloaderCore(self.log, {local.name: mgr})
