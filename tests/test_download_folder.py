@@ -11,7 +11,9 @@ import time
 import unittest
 from unittest import mock
 
-from common import Base, BrowserCookieManager, Config, DownloadThread, DownloaderCore, REAL_YTDLP, SANDBOX, sites
+from common import (
+    Base, BrowserCookieManager, Config, DownloadThread, DownloaderCore, REAL_YTDLP, SANDBOX, close_app, sites,
+)
 from xdownloader import fsutil
 
 HAS_DISPLAY = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
@@ -88,7 +90,7 @@ class TestFolderNamesThatYtDlpWouldChange(Base):
         env = dict(os.environ, XDL_TEST_VAR="expanded")
         out = subprocess.run([REAL_YTDLP, "--ignore-config", "--load-info-json", info, "--print", "filename",
                               "-P", wanted, "-o", "%(id)s.%(ext)s"],
-                             capture_output=True, text=True, env=env).stdout.strip()
+                             capture_output=True, text=True, env=env, check=True).stdout.strip()
         self.assertEqual(out, os.path.join(self.base, "expanded", "videos", "1.mp4"))     # not the folder we passed
         with mock.patch.dict(os.environ, {"XDL_TEST_VAR": "expanded"}):
             self.assertEqual(fsutil.folder_problem(wanted)[0], "name")                      # ... so it is refused
@@ -160,7 +162,7 @@ class TestSettingsPageRejectsUnusableFolders(Base):
         self.gui = gui
         self.install_fake_tools()
         self.app = gui.App()
-        self.addCleanup(self.close_app)
+        self.addCleanup(close_app, self.app)
         end = time.time() + 10
         while self.app._updating and time.time() < end:
             self.app.update()
@@ -179,12 +181,6 @@ class TestSettingsPageRejectsUnusableFolders(Base):
         patcher = mock.patch.object(gui, "CustomMessageBox", RecordingBox)
         patcher.start()
         self.addCleanup(patcher.stop)
-
-    def close_app(self):
-        try:
-            self.app._on_closing()
-        except Exception:
-            pass
 
     @NOT_ROOT
     def test_a_folder_that_cannot_be_written_is_refused_not_saved(self):
@@ -366,13 +362,7 @@ class TestTemporarilyMissingDownloadFolder(Base):
         self.install_fake_tools()
         with self.assertLogs("XDownloader", "WARNING") as logs:
             app = gui.App()
-
-        def close():
-            try:
-                app._on_closing()
-            except Exception:
-                pass
-        self.addCleanup(close)
+        self.addCleanup(close_app, app)
         self.assertTrue(any("Saved download folder not found" in line for line in logs.output))
         app._on_settings()
         chosen = tempfile.mkdtemp(prefix="chosen_", dir=SANDBOX)
@@ -393,15 +383,9 @@ class TestChosenFolderIsTakenExactly(Base):
         self.gui = gui
         self.install_fake_tools()
         self.app = gui.App()
-        self.addCleanup(self.close_app)
+        self.addCleanup(close_app, self.app)
         self.app._on_settings()
         self.dialog = self.app._settings_window
-
-    def close_app(self):
-        try:
-            self.app._on_closing()
-        except Exception:
-            pass
 
     def browse(self, folder):
         with mock.patch.object(self.gui.filedialog, "askdirectory", return_value=folder), \

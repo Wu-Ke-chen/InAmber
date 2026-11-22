@@ -2,6 +2,7 @@
 import logging
 import logging.handlers
 import os
+import shutil
 import signal
 import socket
 import stat
@@ -66,7 +67,7 @@ class TestFiles(Base):
             try:
                 for _ in range(10):
                     atomic_write_lines(p, lines)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - kept and asserted empty below (a thread cannot fail the test)
                 errors.append(e)
         threads = [threading.Thread(target=write, args=(pl,)) for pl in payloads]
         for t in threads:
@@ -177,22 +178,38 @@ class TestFiles(Base):
         self.assertTrue(b.acquire())
         b.release()
 
+    def test_a_failed_attempt_closes_the_lock_file_whatever_went_wrong(self):
+        # Closing it was done by hand in the two except branches, so any other error left it open (and locked).
+        def descriptors_of_the_lock_file():
+            fds, lock = "/proc/self/fd", os.path.realpath(Config.LOCK_FILE)
+            return [fd for fd in os.listdir(fds) if os.path.realpath(os.path.join(fds, fd)) == lock]
+
+        with mock.patch("xdownloader.system.fcntl.flock", side_effect=RuntimeError):
+            try:
+                LockManager(self.log).acquire()
+            except RuntimeError:
+                still_open = descriptors_of_the_lock_file()      # while the error is on its way out: its frame is alive
+            else:
+                self.fail("the error was swallowed")
+        self.assertEqual(still_open, [])
+
     def test_lock_across_processes(self):
         a = LockManager(self.log)
         self.assertTrue(a.acquire())
         code = (f"import sys; sys.path.insert(0, {PROJECT!r}); import logging; from xdownloader.config import Config; from xdownloader.system import LockManager;"
                 f"Config.LOCK_FILE={Config.LOCK_FILE!r};"
                 "sys.exit(0 if LockManager(logging.getLogger('t')).acquire() else 3)")
-        r = subprocess.run([sys.executable, "-c", code])
+        r = subprocess.run([sys.executable, "-c", code], check=False)
         self.assertEqual(r.returncode, 3)
         a.release()
-        r = subprocess.run([sys.executable, "-c", code])
+        r = subprocess.run([sys.executable, "-c", code], check=False)
         self.assertEqual(r.returncode, 0)
 
     def test_logger_rotating(self):
         lg = logging.getLogger("XDownloader")
         for h in list(lg.handlers):
             lg.removeHandler(h)
+            h.close()                   # one left by an earlier test may hold an open log file
         lg = setup_logger()
         self.assertTrue(any(isinstance(h, logging.handlers.RotatingFileHandler) for h in lg.handlers))
         self.assertIs(setup_logger(), lg)
@@ -239,7 +256,7 @@ class TestProcessManager(Base):
                 result["r"] = "returned"
             except ShutdownRequested:
                 result["r"] = "shutdown"
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - kept in result for the test to read (a thread cannot fail the test)
                 result["r"] = repr(e)
 
         t = threading.Thread(target=worker)
@@ -452,6 +469,12 @@ class TestOrphanSweep(Base):
         self.assertEqual(ProcessManager.kill_orphans(Config.YT_DLP_EXE), 0)
         self.assertTrue(process_alive(manual.pid))
 
+    def test_a_proc_that_cannot_be_listed_does_not_stop_the_start(self):
+        # Without /proc (a sandbox, a minimal chroot) there is nothing to find. App() calls this at startup, and
+        # remove_leftover_tmpdirs() next to it already treats its folder that way.
+        with mock.patch("xdownloader.system.os.scandir", side_effect=FileNotFoundError):
+            self.assertEqual(ProcessManager.kill_orphans(Config.YT_DLP_EXE), 0)
+
 
 class TestStoppedChildrenGetToCleanUp(Base):
     """The Stop button, closing the window, a timeout and the orphan sweep ended children with SIGKILL at once. yt-dlp
@@ -532,6 +555,34 @@ class TestStoppedChildrenGetToCleanUp(Base):
         thread.join(15)
         self.assertEqual(outcome, {"r": "CancelRequested"})
         self.assertLess(time.time() - started, 10)
+
+    def start_child_with_an_odd_name(self):
+        """Like start(), for a child that ignores SIGTERM and whose process name is not UTF-8. The kernel takes the name
+        from the file name, and it is the one free text in /proc/<pid>/stat. The child writes its pid to self.ready."""
+        program = os.path.join(self.base, os.fsdecode(b"odd\xffname"))
+        shutil.copy("/bin/sh", program)
+        thread, outcome = self.start([program, "-c", f'trap "" TERM; echo $$ > "{self.ready}"; sleep 30 & wait'],
+                                     ready=lambda: bool(read_lines(self.ready)))
+        pid = int(read_lines(self.ready)[0])
+        self.addCleanup(lambda: process_alive(pid) and os.killpg(pid, signal.SIGKILL))
+        return thread, outcome
+
+    def test_closing_ends_a_child_whose_name_is_not_utf8(self):
+        # Reading that name raised UnicodeDecodeError after the SIGTERM; kill_all() swallowed it, so the SIGKILL never
+        # came and the child outlived the program.
+        thread, outcome = self.start_child_with_an_odd_name()
+        with mock.patch.object(ProcessManager, "_TERM_GRACE", 0.3):
+            ProcessManager.kill_all()
+        thread.join(5)
+        self.assertEqual(outcome, {"r": "ShutdownRequested"})
+
+    def test_stop_ends_a_child_whose_name_is_not_utf8(self):
+        # The same error came out of the Stop button, with the child still running.
+        thread, outcome = self.start_child_with_an_odd_name()
+        with mock.patch.object(ProcessManager, "_TERM_GRACE", 0.3):
+            ProcessManager.cancel()
+        thread.join(5)
+        self.assertEqual(outcome, {"r": "CancelRequested"})
 
     @unittest.skipUnless(os.path.exists(REAL_YTDLP), "real yt-dlp not present")
     def test_a_yt_dlp_stopped_while_it_unpacks_itself_leaves_nothing_either(self):

@@ -9,6 +9,7 @@ import sys
 import threading
 import tkinter as tk
 from tkinter import filedialog
+from typing import ClassVar
 
 import customtkinter as ctk
 
@@ -60,7 +61,7 @@ class Theme:
         try:
             import tkinter.font as tkfont
             available = set(tkfont.families())
-        except Exception:
+        except (tk.TclError, RuntimeError):         # the display, or no root window yet: Tk's default font stays
             return
         cls.family = next((f for f in cls.FONT_CANDIDATES if f in available), "TkDefaultFont")
 
@@ -115,7 +116,7 @@ class GUILogHandler(logging.Handler):
     """
     MAX_LINES = 1000
     KEEP_LINES = 900
-    LEVEL_COLORS = {
+    LEVEL_COLORS: ClassVar[dict[str, str]] = {
         "INFO": "#FFFFFF",
         "WARNING": "#FFD6A5",
         "ERROR": "#FFADAD",
@@ -154,7 +155,7 @@ class GUILogHandler(logging.Handler):
                 fmt = self.formatter or logging.Formatter()
                 exc_text = fmt.formatException(record.exc_info)
             self._records.put((record.msg, record.args, exc_text, record.levelname))
-        except Exception:
+        except Exception:  # noqa: BLE001 - logging's contract: a failure here goes to handleError(), not out of emit()
             self.handleError(record)
 
     @staticmethod
@@ -849,7 +850,7 @@ class App(ctk.CTk):
             self._poll_id = None
         try:
             self._progress.stop()
-        except Exception:
+        except tk.TclError:
             pass
         if self._gui_handler:           # not made yet when the log file could not be opened
             self._logger.removeHandler(self._gui_handler)
@@ -859,7 +860,7 @@ class App(ctk.CTk):
             # raise "can't delete Tcl command" and leaves a half-destroyed, unclosable window.
             for after_id in self.tk.call("after", "info"):
                 self.tk.call("after", "cancel", after_id)
-        except Exception:
+        except tk.TclError:
             pass
         try:
             self.destroy()
@@ -896,7 +897,7 @@ class App(ctk.CTk):
                 source = ".processing.list (crash-resume) + list.txt"
             else:
                 source = "list.txt"
-        except Exception as e:
+        except OSError as e:
             self._logger.error("Failed to load initial list: %s", e)
             return
 

@@ -85,7 +85,7 @@ class DownloaderCore:
             self._logger.info("🔗 URL normalized: %s → %s", original_url, url)
 
         cookies = self.cookies_for(site)
-        non_retryable = Config.NON_RETRYABLE_PATTERNS + list(site.non_retryable)
+        non_retryable = (*Config.NON_RETRYABLE_PATTERNS, *site.non_retryable)
 
         for attempt in range(1, Config.MAX_RETRIES + 1):
             self._logger.info("[%d/%d] Preparing download: %s", attempt, Config.MAX_RETRIES, url)
@@ -228,7 +228,7 @@ class DownloadThread(threading.Thread):
                     raise
                 except Exception:
                     # One URL must not take the rest of the queue down with it.
-                    self._logger.error("Unexpected error while downloading %s", url, exc_info=True)
+                    self._logger.exception("Unexpected error while downloading %s", url)
                     ok = False
 
                 if ok:

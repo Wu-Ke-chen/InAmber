@@ -12,8 +12,9 @@ from pathlib import Path
 from unittest import mock
 
 from common import (
-    Base, BrowserCookieManager, Config, DownloaderCore, REAL_YTDLP, SANDBOX, SANDBOX_CONFIG, SANDBOX_HOME, cookies_path,
-    make_chromium_cookies, make_firefox_profile, sites, write_fake_ytdlp,
+    Base, BrowserCookieManager, Config, DownloaderCore, ProcessManager, REAL_YTDLP, SANDBOX, SANDBOX_CONFIG,
+    SANDBOX_HOME, ShutdownRequested, cookies_path, make_chromium_cookies, make_firefox_profile, sites,
+    write_fake_ytdlp,
 )
 
 TAB = "\t"
@@ -191,7 +192,7 @@ class TestCookies(Base):
                        "_type": "video"}, f)
         with m.cookie_args() as args:
             run = subprocess.run([REAL_YTDLP, "--ignore-config", *args, "--load-info-json", info, "--simulate"],
-                                 capture_output=True, text=True, timeout=120)
+                                 capture_output=True, text=True, timeout=120, check=False)
             with open(args[1]) as f:
                 saved = f.read()
         self.assertEqual(run.returncode, 0, run.stderr)
@@ -214,6 +215,27 @@ class TestCookies(Base):
         self.assertTrue(m.ensure_cookies())
         self.assertEqual(m.get_cookie_args(), ["--cookies", cookies_path()])
         self.assertEqual(stat.S_IMODE(os.stat(cookies_path()).st_mode), 0o600)
+
+    def test_the_probe_of_a_browser_says_no_when_yt_dlp_cannot_run_or_never_finishes(self):
+        # _test_browser_cookies() names the errors it takes: anything else is a bug and must not pass for "no cookies".
+        m = BrowserCookieManager(self.log, sites.X)
+        with self.subTest("yt-dlp is missing"):
+            self.assertFalse(m._test_browser_cookies("firefox"))             # FileNotFoundError
+        with open(Config.YT_DLP_EXE, "w") as f:
+            f.write("not a program\n")
+        os.chmod(Config.YT_DLP_EXE, 0o755)
+        with self.subTest("yt-dlp is not a program"):
+            self.assertFalse(m._test_browser_cookies("firefox"))             # OSError: Exec format error
+        write_fake_ytdlp("sleep 30")
+        with self.subTest("yt-dlp never finishes"), mock.patch.object(Config, "COOKIE_TEST_TIMEOUT", 0.3):
+            self.assertFalse(m._test_browser_cookies("firefox"))             # TimeoutExpired
+
+    def test_the_probe_of_a_browser_lets_a_stop_through(self):
+        self.install_fake_tools()
+        ProcessManager.cancel()
+        self.addCleanup(ProcessManager.clear_cancel)
+        with self.assertRaises(ShutdownRequested):                           # Stop: CancelRequested, a subclass of it
+            BrowserCookieManager(self.log, sites.X)._test_browser_cookies("firefox")
 
     def test_guest_mode(self):
         self.install_fake_tools()

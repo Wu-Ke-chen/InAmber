@@ -228,7 +228,7 @@ class TestOutputTemplateLength(Base):
             json.dump(info, f, ensure_ascii=False)
         r = subprocess.run([REAL_YTDLP, "--ignore-config", "--load-info-json", path, "--print", "filename",
                             "-o", template or Config.OUTPUT_TEMPLATE],
-                           capture_output=True, text=True, timeout=60)
+                           capture_output=True, text=True, timeout=60, check=False)
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout.strip()
 
@@ -416,7 +416,7 @@ class TestFailedListHasNoDuplicates(FakeToolsBase):
             f.write("https://x.com/earlier/status/1\n")
         for _ in range(3):
             done = threading.Event()
-            thread = DownloadThread(["https://x.com/gone/status/9"], lambda pending: done.set())
+            thread = DownloadThread(["https://x.com/gone/status/9"], lambda pending, done=done: done.set())
             thread.start()
             thread.join(20)
             self.assertTrue(done.is_set())
@@ -548,7 +548,8 @@ class TestFailedListIsWrittenLikeEveryOtherFile(FakeToolsBase):
             fsutil.os.replace = lambda *args: os.kill(os.getpid(), signal.SIGKILL)
             DownloadThread([], lambda pending: None)._record_failure("https://x.com/gone/status/9")
         """)
-        run = subprocess.run([sys.executable, "-I", "-B", "-c", child], capture_output=True, text=True, timeout=60)
+        run = subprocess.run([sys.executable, "-I", "-B", "-c", child],
+                             capture_output=True, text=True, timeout=60, check=False)
         self.assertEqual(run.returncode, -signal.SIGKILL, run.stderr)     # the premise: it died right before the rename
         self.assertEqual(read_lines(Config.FAILED_FILE), ["https://x.com/old/status/1"])
 
@@ -576,7 +577,7 @@ class TestUndecodableQueueFiles(BatchBase):
 
     def write_bad_list(self, *lines):
         with open(Config.LIST_FILE, "wb") as f:
-            f.write(b"\xff\xfe\xfa note\n" + "".join(l + "\n" for l in lines).encode())
+            f.write(b"\xff\xfe\xfa note\n" + "".join(line + "\n" for line in lines).encode())
 
     def test_read_lines_keeps_the_urls(self):
         self.write_bad_list("https://x.com/ok/status/1")
@@ -654,7 +655,8 @@ class TestCancel(BatchBase):
         pending, done = [], threading.Event()
         thread = DownloadThread(urls, lambda p: (pending.extend(p), done.set()))
         thread.start()
-        return thread, pending, done
+        self.addCleanup(thread.join, 10)             # also when an assertion fails: no worker outlives its test
+        return pending, done
 
     def wait_for_calls(self, n):
         end = time.time() + 10
@@ -664,7 +666,7 @@ class TestCancel(BatchBase):
 
     def test_cancel_stops_the_running_download_and_returns_the_urls(self):
         urls = ["https://x.com/ok/status/1", "https://x.com/slow/status/2", "https://x.com/ok/status/3"]
-        thread, pending, done = self.start(urls)
+        pending, done = self.start(urls)
         self.wait_for_calls(2)                                        # the slow download is running
         ProcessManager.cancel()
         self.assertTrue(done.wait(10), "cancel did not end the batch")
@@ -675,7 +677,7 @@ class TestCancel(BatchBase):
     def test_cancel_interrupts_the_wait_between_retries(self):
         Config.RETRY_DELAY = 60
         write_fake_ytdlp(BY_HOST.replace("*slow*) sleep 30 ;;", "*slow*) echo 'ERROR: HTTP Error 500' >&2; exit 1 ;;"))
-        thread, pending, done = self.start(["https://x.com/slow/status/1"])
+        pending, done = self.start(["https://x.com/slow/status/1"])
         self.wait_for_calls(1)
         time.sleep(0.3)                                               # now inside the 60 s wait
         ProcessManager.cancel()

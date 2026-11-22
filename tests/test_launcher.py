@@ -50,6 +50,7 @@ class TestLauncher(unittest.TestCase):
         return subprocess.run(
             ["sh", "start_gui.sh"], cwd=self.project, env={"PATH": self.tools, "DISPLAY": ":0"},
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60,
+            check=False,
         )
 
     def started(self) -> list[str]:
@@ -220,6 +221,7 @@ class TestLauncher(unittest.TestCase):
                     ["sh", os.path.join(name, "start_gui.sh")], cwd=os.path.dirname(self.project),
                     env={"PATH": self.tools, "DISPLAY": ":0", "CDPATH": cdpath},
                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60,
+                    check=False,
                 )
                 self.assertEqual(result.returncode, 0, result.stdout)
                 self.assertEqual(self.started(), [f"{self.project}|{self.unpacked}|-m xdownloader"])

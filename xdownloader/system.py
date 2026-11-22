@@ -12,6 +12,7 @@ import sys
 import tempfile
 import threading
 import time
+from typing import ClassVar
 
 from .config import Config
 from .fsutil import atomic_write_text
@@ -42,7 +43,7 @@ class CancelRequested(ShutdownRequested):
 
 class ProcessManager:
     """Manages all child processes to ensure safe termination when the GUI closes."""
-    _active_procs = []
+    _active_procs: ClassVar[list[subprocess.Popen]] = []     # the running children: one list for the whole program
     _lock = threading.Lock()
     _shutdown = threading.Event()
     _cancel = threading.Event()
@@ -101,7 +102,7 @@ class ProcessManager:
     def _ended(pid: int) -> bool:
         """True once *pid* has ended; a zombie that its parent has not collected yet counts as ended."""
         try:
-            with open(f"/proc/{pid}/stat") as f:
+            with open(f"/proc/{pid}/stat", errors="replace") as f:      # the process name in it need not be UTF-8
                 return f.read().rsplit(")", 1)[1].split()[0] in ("Z", "X", "x")
         except (OSError, IndexError):
             return True
@@ -111,7 +112,10 @@ class ProcessManager:
         """Ends the process groups *pgids* (start_new_session=True makes each of our children lead its own group, so
         pgid == pid) and returns how many there were. SIGTERM first, SIGKILL for what still runs after _TERM_GRACE
         seconds: yt-dlp is a self-unpacking program that removes its unpacked copy (about 85 MiB in the temp folder)
-        when it gets SIGTERM, but cannot on SIGKILL."""
+        when it gets SIGTERM, but cannot on SIGKILL.
+
+        Does not raise: _signal_group() and _ended() answer for every error their system calls can have. kill_all()
+        depends on that, and so does the SIGKILL, which an error after the SIGTERM would skip."""
         pgids = [pgid for pgid in pgids if cls._signal_group(pgid, signal.SIGTERM)]
         deadline = time.monotonic() + cls._TERM_GRACE
         while time.monotonic() < deadline and not all(cls._ended(pgid) for pgid in pgids):
@@ -202,12 +206,10 @@ class ProcessManager:
 
     @classmethod
     def kill_all(cls):
+        """The program is closing: ends every running child, and run() / wait() raise ShutdownRequested from now on."""
         with cls._lock:
             cls._shutdown.set()
-            try:
-                cls._end_groups([proc.pid for proc in cls._active_procs])
-            except Exception:
-                pass            # closing the program must not fail here
+            cls._end_groups([proc.pid for proc in cls._active_procs])
             cls._active_procs.clear()
 
     @classmethod
@@ -218,10 +220,15 @@ class ProcessManager:
         Our children are session leaders (start_new_session), so their session id equals their pid. A program
         shows up as argv[0], as argv[1] when a script runs through its interpreter, and as argv[3] when it runs
         through a dynamic loader (`ld.so --library-path DIR program`, see env.py): look at all of argv.
-        Call only while holding the single-instance lock. Returns the number of groups ended.
+        Call only while holding the single-instance lock. Returns the number of groups ended; 0 without /proc (a
+        sandbox, a minimal chroot): there is nothing to find, and the program still has to start.
         """
+        try:
+            entries = list(os.scandir("/proc"))
+        except OSError:
+            return 0
         groups = []
-        for entry in os.scandir("/proc"):
+        for entry in entries:
             if not entry.name.isdigit() or int(entry.name) == os.getpid():
                 continue
             pid = int(entry.name)
@@ -290,22 +297,19 @@ class LockManager:
 
     def acquire(self) -> bool:
         """False if another instance holds the lock. Raises OSError if the lock file cannot be used at all."""
-        f = None
-        try:
-            f = open(Config.LOCK_FILE, 'a+')
-            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:                     # flock(LOCK_NB): held by another process
-            if f is not None:
-                f.close()
-            self._logger.warning("Another instance is running. Failed to acquire lock.")
-            return False
-        except OSError as e:
-            # No other instance: the file cannot be opened or locked at all (e.g. created by a root run,
-            # read-only folder). This used to be reported as "already running" too.
-            if f is not None:
-                f.close()
-            self._logger.error("Cannot use the lock file %s: %s", Config.LOCK_FILE, e)
-            raise
+        with contextlib.ExitStack() as opened:      # closes the file again on every way out but the success below
+            try:
+                f = opened.enter_context(open(Config.LOCK_FILE, 'a+'))
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:                 # flock(LOCK_NB): held by another process
+                self._logger.warning("Another instance is running. Failed to acquire lock.")
+                return False
+            except OSError as e:
+                # No other instance: the file cannot be opened or locked at all (e.g. created by a root run,
+                # read-only folder). This used to be reported as "already running" too.
+                self._logger.error("Cannot use the lock file %s: %s", Config.LOCK_FILE, e)
+                raise
+            opened.pop_all()                        # locked: the file stays open, release() closes it
         self._lock_file = f
         return True
 

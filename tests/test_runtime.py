@@ -40,7 +40,7 @@ class TestBundledRuntime(unittest.TestCase):
     def run_code(self, code: str, **env):
         """Runs *code* on the bundled Python and returns what it printed as JSON."""
         result = subprocess.run([self.python, "-c", code], cwd=PROJECT, env={**os.environ, **env},
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=120)
+                                capture_output=True, text=True, timeout=120, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
@@ -138,7 +138,7 @@ class TestBundledLicenses(unittest.TestCase):
                 if member is None:
                     continue                  # a bundle without FreeType owes no credit
                 text = tar.extractfile(member).read().decode("utf-8", "replace")
-                years = re.search(r"^Copyright:\s*\d{4}-(\d{4})", text, re.M)
+                years = re.search(r"^Copyright:\s*\d{4}-(\d{4})", text, re.MULTILINE)
                 self.assertIsNotNone(years, "no copyright years in the copyright file of FreeType")
                 self.assertIn(f"Portions of this software are copyright © {years.group(1)} The FreeType Project "
                               "(www.freetype.org). All rights reserved.", documentation)
@@ -179,7 +179,7 @@ class TestSystemsWithoutTheUsualGlibc(Base):
 
     def version(self, path: str) -> str:
         return subprocess.run([path, "--version"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              text=True, timeout=10).stdout.strip()
+                              text=True, timeout=10, check=False).stdout.strip()
 
     def test_yt_dlp_runs_through_the_bundled_loader(self):
         self.serve(NO_LOADER_HERE)
@@ -241,7 +241,7 @@ class TestBuildScript(unittest.TestCase):
         for tool in ("bash", "dirname"):
             os.symlink(shutil.which(tool), os.path.join(tools, tool))
         result = subprocess.run(["bash", os.path.join(PROJECT, "tools", "build-runtime.sh"), "x86_64"],
-                                env={"PATH": tools}, capture_output=True, text=True, timeout=30)
+                                env={"PATH": tools}, capture_output=True, text=True, timeout=30, check=False)
         self.assertEqual(result.returncode, 1)
         self.assertIn("podman", result.stderr)
         self.assertIn("docker", result.stderr)

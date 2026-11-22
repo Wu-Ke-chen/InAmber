@@ -106,7 +106,7 @@ class TestTranslationTables(unittest.TestCase):
         zh = list(i18n.TRANSLATIONS["zh_TW"].values()) + list(i18n.LOG_TRANSLATIONS["zh_TW"].values())
         self.assertEqual([t for t in zh if "目錄" in t.replace("家目錄", "")], [])
         english = list(i18n.TRANSLATIONS["en"].values()) + sorted(logged_messages())
-        self.assertEqual([t for t in english if re.search(r"\bdirector(y|ies)\b", t, re.I)], [])
+        self.assertEqual([t for t in english if re.search(r"\bdirector(y|ies)\b", t, re.IGNORECASE)], [])
 
     def test_site_login_hints_are_translated(self):
         # A new Site needs its login_hint added to LOG_ARG_TRANSLATIONS (otherwise it stays English).

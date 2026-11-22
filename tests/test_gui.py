@@ -20,8 +20,8 @@ import uuid
 from unittest import mock
 
 from common import (
-    BY_HOST, Base, Config, LockManager, ProcessManager, SANDBOX, atomic_write_lines, install_fake_tools,
-    point_config_to, process_alive, read_calls, read_lines, reset_shutdown, sites, write_fake_ytdlp,
+    BY_HOST, Base, Config, LockManager, ProcessManager, SANDBOX, atomic_write_lines, close_app, force_close_app,
+    install_fake_tools, point_config_to, process_alive, read_calls, read_lines, reset_shutdown, sites, write_fake_ytdlp,
 )
 
 HAS_DISPLAY = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
@@ -100,13 +100,7 @@ class TestGui(unittest.TestCase):
     def tearDown(self):
         # make sure a failed test does not leave a window / lock behind
         if self.app is not None:
-            try:
-                if not self.app._closing:
-                    ProcessManager.kill_all()
-                    self.app._lock.release()
-                    self.app._shutdown_ui()
-            except Exception:
-                pass
+            force_close_app(self.app)
             self.app = None
         reset_shutdown()
 
@@ -289,11 +283,11 @@ class TestGui(unittest.TestCase):
         handler = app._gui_handler
         for i in range(handler.MAX_LINES + 300):
             logging.getLogger("XDownloader").info("line-%d", i)
-        pump(app, lambda: "line-%d" % (handler.MAX_LINES + 299) in app._log_box.get("1.0", "end"), 10)
+        pump(app, lambda: f"line-{handler.MAX_LINES + 299}" in app._log_box.get("1.0", "end"), 10)
         n_lines = int(float(app._log_box.index("end-1c")))
         self.check(n_lines <= handler.MAX_LINES, f"log box capped ({n_lines} lines)")
         self.check(len(handler._history) <= handler.MAX_LINES, f"kept records capped ({len(handler._history)})")
-        self.check("line-%d" % (handler.MAX_LINES + 299) in app._log_box.get("1.0", "end"),
+        self.check(f"line-{handler.MAX_LINES + 299}" in app._log_box.get("1.0", "end"),
                    "newest line kept after trimming")
 
     def test_a_log_record_that_cannot_be_formatted_does_not_stop_the_window(self):
@@ -413,6 +407,33 @@ class TestGui(unittest.TestCase):
         app2._on_closing()
         self.app = None
 
+    @unittest.skipIf(os.geteuid() == 0, "root ignores file permissions")
+    def test_a_list_file_that_cannot_be_read_is_reported_and_the_app_still_starts(self):
+        new_base()
+        atomic_write_lines(Config.LIST_FILE, ["https://x.com/a/status/1"])
+        os.chmod(Config.LIST_FILE, 0)
+        self.addCleanup(os.chmod, Config.LIST_FILE, 0o644)
+        with self.assertLogs("XDownloader", "ERROR") as logs:
+            self.app = gui.App()
+        self.assertTrue(any("Failed to load initial list" in line for line in logs.output), logs.output)
+        self.assertEqual(self.listbox_text(), "")
+
+    def test_the_fonts_stay_as_they_are_when_tk_cannot_list_them(self):
+        # resolve_fonts() names the errors it takes: TclError (the display) and RuntimeError (no root window yet).
+        for error in (tk.TclError("no display"), RuntimeError("no default root window")):
+            with self.subTest(error=type(error).__name__), mock.patch.object(gui.Theme, "family", "kept"), \
+                    mock.patch("tkinter.font.families", side_effect=error):
+                gui.Theme.resolve_fonts()
+                self.assertEqual(gui.Theme.family, "kept")
+
+    def test_closing_goes_on_when_the_progress_bar_cannot_be_stopped(self):
+        new_base()
+        self.app = app = gui.App()
+        with mock.patch.object(app._progress, "stop", side_effect=tk.TclError("the widget is gone")):
+            app._on_closing(confirm=False)
+        with self.assertRaises(tk.TclError):                       # gone: "application has been destroyed"
+            app.winfo_exists()
+
 
 @unittest.skipUnless(HAS_DISPLAY, "needs a display")
 class TestTerminationSignals(unittest.TestCase):
@@ -481,13 +502,7 @@ class TestStaleTempFilesOfTheOtherFiles(Base):
         kept = [self.temp_file("list.txt", age=0),                    # a write that is running right now
                 self.temp_file("notes.txt"), self.temp_file("downloader.log")]       # not files of ours
         app = gui.App()
-
-        def close():
-            try:
-                app._on_closing()
-            except Exception:
-                pass
-        self.addCleanup(close)
+        self.addCleanup(close_app, app)
         self.assertEqual([p for p in stale if os.path.exists(p)], [])
         self.assertEqual([p for p in kept if not os.path.exists(p)], [])
 
@@ -505,13 +520,7 @@ class TestMessageBoxFitsItsText(Base):
         self.ctk, self.gui = ctk, gui
         self.install_fake_tools()
         self.app = gui.App()
-
-        def close():
-            try:
-                self.app._on_closing()
-            except Exception:
-                pass
-        self.addCleanup(close)
+        self.addCleanup(close_app, self.app)
 
     def box(self, message):
         box = self.gui.CustomMessageBox(self.app, "T", message, yes_no=True)
@@ -523,7 +532,7 @@ class TestMessageBoxFitsItsText(Base):
     def test_the_buttons_stay_inside_the_window_for_a_long_message(self):
         from xdownloader.i18n import t
         box = self.box(t("msg_dir_bad_name", path=self.LONG_PATH))
-        buttons = [w for w in box.winfo_children() if isinstance(w, self.ctk.CTkFrame)][0]
+        buttons = next(w for w in box.winfo_children() if isinstance(w, self.ctk.CTkFrame))
         self.assertGreaterEqual(buttons.winfo_height(), buttons.winfo_reqheight())          # not cut off
         self.assertLessEqual(buttons.winfo_rooty() + buttons.winfo_height(), box.winfo_rooty() + box.winfo_height())
         self.assertGreater(box.winfo_height(), 200)                                         # the window grew
@@ -589,14 +598,8 @@ class TestLinesThatAreNotUrlsStayInTheList(Base):
         from xdownloader import gui
         with mock.patch("xdownloader.env.EnvManager.update_yt_dlp"):
             self.app = gui.App()
-        self.addCleanup(self.close)
+        self.addCleanup(close_app, self.app, confirm=False)
         self.pump(lambda: not self.app._updating)
-
-    def close(self):
-        try:
-            self.app._on_closing(confirm=False)
-        except Exception:
-            pass
 
     def pump(self, cond, timeout=15):
         end = time.time() + timeout

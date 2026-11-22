@@ -53,7 +53,7 @@ class Config:
     SUPPORTED_LANGUAGES: tuple[str, ...] = ("en", "zh_TW")
 
     # Errors that retrying cannot fix (site-specific ones live in Site.non_retryable)
-    NON_RETRYABLE_PATTERNS: list[str] = [
+    NON_RETRYABLE_PATTERNS: tuple[str, ...] = (
         "is not a valid URL",
         "Unsupported URL",
         "HTTP Error 404",
@@ -61,9 +61,9 @@ class Config:
         "No space left on device",
         "[Errno 13] Permission denied",       # the download folder cannot be written
         "[Errno 30] Read-only file system",
-    ]
+    )
 
-    SUPPORTED_BROWSERS: list[str] = [
+    SUPPORTED_BROWSERS: tuple[str, ...] = (
         "firefox",
         "chrome",
         "chromium",
@@ -71,7 +71,7 @@ class Config:
         "opera",
         "edge",
         "vivaldi",
-    ]
+    )
 
     _ARCH = platform.machine().lower()
     if _ARCH in ("x86_64", "amd64"):
@@ -130,7 +130,10 @@ class Config:
                 lang = data.get("language")
                 if isinstance(lang, str) and lang in cls.SUPPORTED_LANGUAGES:
                     cls.LANGUAGE = lang
-        except Exception:
+        except (OSError, ValueError, RecursionError):
+            # A file that cannot be read or used leaves the settings as they are; the next save replaces it. ValueError
+            # covers invalid JSON or UTF-8, a number of thousands of digits and a name expanduser() cannot look up;
+            # RecursionError, a file of nothing but "[" (under the size limit above), nested deeper than the stack.
             pass
 
     @classmethod

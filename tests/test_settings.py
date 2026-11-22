@@ -18,7 +18,8 @@ import uuid
 from unittest import mock
 
 from common import (
-    Base, Config, PROJECT, ProcessManager, SANDBOX, install_fake_tools, point_config_to, read_calls, reset_shutdown,
+    Base, Config, PROJECT, SANDBOX, close_app, force_close_app, install_fake_tools, point_config_to, read_calls,
+    reset_shutdown,
 )
 
 HAS_DISPLAY = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
@@ -132,6 +133,33 @@ class TestSettingsBackendReliability(unittest.TestCase):
             self.assertEqual(Config.DOWNLOAD_DIR, valid_dir, payload)
             self.assertEqual((Config.MAX_RETRIES, Config.MERGE_FORMAT, Config.LANGUAGE), (2, "mp4", "en"), payload)
 
+    def test_a_file_that_ends_in_an_unusual_error_does_not_stop_the_start(self):
+        """Not every unusable file ends in a JSONDecodeError. load_settings() names the errors it takes, so each of
+        these, which is none of the obvious ones, must be among them."""
+        payloads = {
+            "nested deeper than the stack": b"[" * 60000,                       # RecursionError, under the 64 KiB limit
+            "not UTF-8": b"\xff\xfe{}",                                         # UnicodeDecodeError
+            "an integer of 5000 digits": b'{"max_retries": ' + b"9" * 5000 + b"}",              # ValueError
+            # UnicodeEncodeError, from expanduser() looking up the user name
+            "a user name that cannot be looked up": json.dumps({"download_dir": "~\ud800x"}).encode("ascii"),
+        }
+        for name, payload in payloads.items():
+            with self.subTest(name):
+                with open(Config.SETTINGS_FILE, "wb") as f:
+                    f.write(payload)
+                Config.MAX_RETRIES = 2
+                Config.load_settings()
+                self.assertEqual(Config.MAX_RETRIES, 2)
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores file permissions")
+    def test_a_file_that_cannot_be_read_does_not_stop_the_start(self):
+        with open(Config.SETTINGS_FILE, "w", encoding="utf-8") as f:
+            f.write('{"max_retries": 7}')
+        os.chmod(Config.SETTINGS_FILE, 0)
+        Config.MAX_RETRIES = 2
+        Config.load_settings()
+        self.assertEqual(Config.MAX_RETRIES, 2)
+
 
 @unittest.skipUnless(HAS_DISPLAY, "no display available")
 class TestSettingsGuiComprehensive(unittest.TestCase):
@@ -143,13 +171,7 @@ class TestSettingsGuiComprehensive(unittest.TestCase):
 
     def tearDown(self):
         if self.app is not None:
-            try:
-                if not self.app._closing:
-                    ProcessManager.kill_all()
-                    self.app._lock.release()
-                    self.app._shutdown_ui()
-            except Exception:
-                pass
+            force_close_app(self.app)
             self.app = None
         reset_shutdown()
         if os.path.exists(self.base):
@@ -166,7 +188,7 @@ class TestSettingsGuiComprehensive(unittest.TestCase):
         self.assertIsNotNone(dlg)
 
         tabs = ["General", "Advanced", "About"]
-        for cycle in range(10):
+        for _ in range(10):
             for t_name in tabs:
                 dlg._show_tab(t_name)
                 pump(app, timeout=0.02)
@@ -462,13 +484,7 @@ class TestSettingsSaveFailure(Base):
         from xdownloader.i18n import t
         self.install_fake_tools()
         app = gui.App()
-
-        def close():
-            try:
-                app._on_closing()
-            except Exception:
-                pass
-        self.addCleanup(close)
+        self.addCleanup(close_app, app)
         app._on_settings()
         dialog = app._settings_window
         target = tempfile.mkdtemp(prefix="target_", dir=SANDBOX)
@@ -503,7 +519,8 @@ class TestStaleSettingsTempFiles(Base):
             fsutil.os.replace = lambda *args: os.kill(os.getpid(), signal.SIGKILL)
             Config.save_settings()
         """)
-        run = subprocess.run([sys.executable, "-I", "-B", "-c", child], capture_output=True, text=True, timeout=60)
+        run = subprocess.run([sys.executable, "-I", "-B", "-c", child],
+                             capture_output=True, text=True, timeout=60, check=False)
         self.assertEqual(run.returncode, -signal.SIGKILL, run.stderr)
         leftovers = [n for n in os.listdir(self.base) if n.endswith(".tmp")]
         self.assertEqual(len(leftovers), 1, leftovers)             # the premise: a killed save does leave one

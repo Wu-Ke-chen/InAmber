@@ -11,7 +11,6 @@ project files (list.txt, cookies.txt, logs, yt-dlp, ffmpeg, ...) are never touch
 """
 import atexit
 import logging
-import logging.handlers  # noqa: F401  (used via logging.handlers.*)
 import os
 import shutil
 import sqlite3
@@ -19,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import traceback
 import unittest
 
 PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -32,12 +32,14 @@ os.environ["HOME"] = SANDBOX_HOME
 os.environ["XDG_CONFIG_HOME"] = SANDBOX_CONFIG
 atexit.register(shutil.rmtree, SANDBOX, ignore_errors=True)
 
-from xdownloader import sites  # noqa: E402,F401  (re-exported for the test modules)
-from xdownloader.config import Config  # noqa: E402
-from xdownloader.cookies import BrowserCookieManager  # noqa: E402,F401
-from xdownloader.core import DownloaderCore, DownloadThread  # noqa: E402,F401
-from xdownloader.env import EnvManager  # noqa: E402,F401
-from xdownloader.system import (  # noqa: E402,F401
+# Imported only now: the sandbox above has to exist before any xdownloader module is loaded. What the test modules take
+# from here is re-exported, which is what the noqa are for.
+from xdownloader import sites
+from xdownloader.config import Config
+from xdownloader.cookies import BrowserCookieManager  # noqa: F401
+from xdownloader.core import DownloaderCore, DownloadThread  # noqa: F401
+from xdownloader.env import EnvManager  # noqa: F401
+from xdownloader.system import (  # noqa: F401
     LockManager, ProcessManager, QueueManager, ShutdownRequested,
     atomic_write_lines, merge_unique, read_lines, setup_logger,
 )
@@ -112,12 +114,13 @@ def git_ignores(path: str) -> bool | None:
     """
     try:
         inside = subprocess.run(["git", "-C", PROJECT, "rev-parse", "--is-inside-work-tree"],
-                                capture_output=True, text=True)
+                                capture_output=True, text=True, check=False)
     except OSError:
         return None
     if inside.returncode != 0:
         return None
-    return subprocess.run(["git", "-C", PROJECT, "check-ignore", "-q", "--no-index", "--", path]).returncode == 0
+    ignored = subprocess.run(["git", "-C", PROJECT, "check-ignore", "-q", "--no-index", "--", path], check=False)
+    return ignored.returncode == 0
 
 
 def reset_shutdown():
@@ -133,10 +136,30 @@ def process_alive(pid):
     250 kills although the process was gone.
     """
     try:
-        with open(f"/proc/{pid}/stat") as f:
+        with open(f"/proc/{pid}/stat", errors="replace") as f:      # the process name in it need not be UTF-8
             return f.read().rsplit(")", 1)[1].split()[0] not in ("Z", "X", "x")
     except (FileNotFoundError, ProcessLookupError):
         return False
+
+
+def close_app(app, **kwargs):
+    """Closes *app* the way the [X] of its window does (kwargs go to App._on_closing()). A cleanup must not replace the
+    failure of the test it belongs to, so what closing raises is printed, not raised."""
+    try:
+        app._on_closing(**kwargs)
+    except Exception:  # noqa: BLE001 - see above
+        traceback.print_exc()
+
+
+def force_close_app(app):
+    """close_app() for a test that stopped half way: no dialog, whatever state the window is in."""
+    try:
+        if not app._closing:
+            ProcessManager.kill_all()
+            app._lock.release()
+            app._shutdown_ui()
+    except Exception:  # noqa: BLE001 - see close_app()
+        traceback.print_exc()
 
 
 def make_logger():

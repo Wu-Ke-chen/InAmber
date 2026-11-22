@@ -22,7 +22,7 @@ def diff_of(path, *added):
 
 
 def scan(diff):
-    return subprocess.run(["sh", SCRIPT], input=diff, capture_output=True, text=True)
+    return subprocess.run(["sh", SCRIPT], input=diff, capture_output=True, text=True, check=False)
 
 
 def cookie_export():
@@ -160,8 +160,18 @@ class TestHooks(Base):
         first = self.git("commit", "-q", "-m", "tools")                 # a clean commit goes through the hook
         self.assertEqual(first.returncode, 0, first.stderr)
 
-    def git(self, *args):
-        return subprocess.run(["git", "-C", self.repo, *args], env=self.env, capture_output=True, text=True)
+    def git(self, *args, check=True):
+        """git in the throw-away repository. A step that fails stops the test with git's own message: a setup step that
+        did not work must not pass for the refusal a test looks for. check=False where git saying no is the point."""
+        result = subprocess.run(["git", "-C", self.repo, *args], env=self.env, capture_output=True, text=True,
+                                check=False)
+        if check:
+            self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def assert_refused(self, result):
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("check-secrets: refusing", result.stderr)      # the hook said no: git did not fail otherwise
 
     def write(self, name, text):
         with open(os.path.join(self.repo, name), "w") as f:
@@ -170,7 +180,7 @@ class TestHooks(Base):
     def test_pre_commit_refuses_a_cookie_export_whatever_it_is_called(self):
         self.write("x.com_cookies.txt", cookie_export())
         self.git("add", "-f", "x.com_cookies.txt")                      # .gitignore would not even let it in
-        result = self.git("commit", "-q", "-m", "oops")
+        result = self.git("commit", "-q", "-m", "oops", check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("x.com_cookies.txt", result.stderr)
         self.assertNotIn(TOKEN, result.stdout + result.stderr)
@@ -178,7 +188,7 @@ class TestHooks(Base):
     def test_pre_commit_refuses_a_login_pasted_into_a_source_file(self):
         self.write("helper.py", "x = 1\n" + cookie_export())
         self.git("add", "helper.py")
-        self.assertNotEqual(self.git("commit", "-q", "-m", "oops").returncode, 0)
+        self.assert_refused(self.git("commit", "-q", "-m", "oops", check=False))
 
     def test_pre_commit_checks_names_that_git_puts_in_quotes(self):
         for name in ('my "cookies".txt', f"tab{TAB}cookies.txt", 'odd"dir/settings.json'):
@@ -187,7 +197,7 @@ class TestHooks(Base):
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 self.write(name, "harmless\n")                          # only the name gives it away
                 self.git("add", "-f", "--", name)
-                self.assertNotEqual(self.git("commit", "-q", "-m", "oops").returncode, 0)
+                self.assert_refused(self.git("commit", "-q", "-m", "oops", check=False))
                 self.git("reset", "-q")
 
     def test_pre_commit_accepts_an_ordinary_change(self):
@@ -206,12 +216,12 @@ class TestHooks(Base):
         self.git("add", "-f", "my-cookies.json")
         skipped = self.git("commit", "-q", "--no-verify", "-m", "hook skipped")
         self.assertEqual(skipped.returncode, 0, skipped.stderr)
-        result = self.git("push", "origin", "main")
+        result = self.git("push", "origin", "main", check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("my-cookies.json", result.stderr)
         self.assertNotIn(TOKEN, result.stdout + result.stderr)
         on_remote = subprocess.run(["git", "-C", remote, "rev-parse", "main"], env=self.env,
-                                   capture_output=True, text=True).stdout.strip()
+                                   capture_output=True, text=True, check=True).stdout.strip()
         self.assertEqual(on_remote, self.git("rev-parse", "main~1").stdout.strip())     # only the clean push got there
 
 
@@ -227,11 +237,11 @@ class TestHooks(Base):
         os.remove(os.path.join(self.repo, "notes.txt"))
         self.write("notes.txt", cookie_export())
         self.git("add", "notes.txt")
-        refused = self.git("commit", "-q", "-m", "oops")                                  # gate 1: pre-commit
+        refused = self.git("commit", "-q", "-m", "oops", check=False)                     # gate 1: pre-commit
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("notes.txt", refused.stderr)
         self.assertEqual(self.git("commit", "-q", "--no-verify", "-m", "hook skipped").returncode, 0)
-        pushed = self.git("push", "origin", "main")                                        # gate 2: pre-push
+        pushed = self.git("push", "origin", "main", check=False)                           # gate 2: pre-push
         self.assertNotEqual(pushed.returncode, 0)
         self.assertIn("notes.txt", pushed.stderr)
 

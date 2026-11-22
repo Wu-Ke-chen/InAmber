@@ -10,10 +10,11 @@ import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
+from typing import ClassVar
 
 from .config import Config
 from .sites import Site
-from .system import ProcessManager, ShutdownRequested, atomic_write_lines
+from .system import ProcessManager, atomic_write_lines
 
 _SNAPSHOT_TRIES = 3   # attempts to get a consistent copy of a live browser database
 _SNAPSHOT_PREFIX = "xdl-cookies-"
@@ -74,7 +75,7 @@ def _host_sql(column: str, domains: tuple[str, ...]) -> str:
 class BrowserCookieManager:
     """Auto-detects system browsers and extracts the login cookies of one *site*."""
 
-    _CHROMIUM_DIRS = {
+    _CHROMIUM_DIRS: ClassVar[dict[str, str]] = {
         "chrome":   "google-chrome",
         "chromium": "chromium",
         "brave":    os.path.join("BraveSoftware", "Brave-Browser"),
@@ -82,7 +83,7 @@ class BrowserCookieManager:
         "edge":     "microsoft-edge",
         "vivaldi":  "vivaldi",
     }
-    _CHROMIUM_FLATPAK_IDS = {
+    _CHROMIUM_FLATPAK_IDS: ClassVar[dict[str, str]] = {
         "chrome":   "com.google.Chrome",
         "chromium": "org.chromium.Chromium",
         "brave":    "com.brave.Browser",
@@ -367,9 +368,7 @@ class BrowserCookieManager:
             output = (result.stdout or "") + (result.stderr or "")
             m = re.search(r"Extracted (\d+) cookies from", output)
             return bool(m and int(m.group(1)) > 0)
-        except ShutdownRequested:
-            raise
-        except Exception as e:
+        except (OSError, subprocess.TimeoutExpired) as e:       # not a Stop (ShutdownRequested): that goes through
             self._logger.debug("Cookie extraction test failed for %s: %s", spec, e)
             return False
 
