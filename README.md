@@ -34,7 +34,7 @@ The main window, top to bottom: the **Download Queue** (here with three example 
 **Nothing has to be installed.** Download the project from GitHub and start it: it brings its own Python and Tk, and
 needs no root access. `yt-dlp` and FFmpeg are fetched into the project folder the first time you press **Download**
 (about 200 MB, once): yt-dlp from its [nightly builds](https://github.com/yt-dlp/yt-dlp-nightly-builds), FFmpeg from the
-[BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) project (a GPL build of FFmpeg's master branch). Each
+[FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds) project (a GPL build of FFmpeg's master branch). Each
 download is checked against the SHA-256 checksums that its project publishes next to it, and is not installed if they do
 not match.
 

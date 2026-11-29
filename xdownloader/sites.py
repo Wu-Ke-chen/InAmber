@@ -118,8 +118,9 @@ def extract_urls(text: str) -> list[str]:
     for token in text.translate(_INVISIBLE).split():
         for part in _URL_START_RE.split(token):
             part = part.rstrip(_TRAILING_PUNCTUATION)
-            if part and find_site(part):
-                key = normalize_url(part)
+            site = find_site(part)      # once: normalize_url() looks it up again, and this runs on every key press
+            if site:
+                key = site.normalize(part)
                 if key not in seen:
                     seen.add(key)
                     urls.append(part)

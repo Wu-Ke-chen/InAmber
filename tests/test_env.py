@@ -258,6 +258,26 @@ class TestDownloadedToolsMatchTheirChecksums(Base):
                 self.assertEqual(EnvManager(self.log)._download_ffmpeg(), installed)
                 self.assertEqual(os.path.exists(Config.FFMPEG_EXE), installed)
 
+    def test_ffmpeg_is_taken_out_without_unpacking_the_rest_of_the_archive(self):
+        # The real archive (65 MB) unpacks to 560 MB: ffmpeg first, then ffplay, ffprobe and the documentation. Listing
+        # every member unpacked all of it, and taking ffmpeg out then started over from the beginning (measured on the
+        # real archive: 5.7 s instead of 2.5 s, the same file). Here what follows ffmpeg cannot even be read: cut off.
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:xz") as tar:
+            for member, data in (("ffmpeg-master/bin/ffmpeg", self.PROGRAM),
+                                 ("ffmpeg-master/bin/ffplay", os.urandom(1 << 18))):
+                entry = tarfile.TarInfo(member)
+                entry.size = len(data)
+                tar.addfile(entry, io.BytesIO(data))
+        archive = buf.getvalue()[:-(1 << 16)]
+        name = "ffmpeg-master-latest-linux64-gpl.tar.xz"
+        Config.FFMPEG_URL = self.serve({f"/latest/{name}": archive,
+                                        "/latest/checksums.sha256": self.checksums(name, archive)}) + f"/latest/{name}"
+        with mock.patch("xdownloader.env.shutil.which", return_value=None):     # no system ffmpeg to fall back on
+            self.assertTrue(EnvManager(self.log)._download_ffmpeg())
+        with open(Config.FFMPEG_EXE, "rb") as f:
+            self.assertEqual(f.read(), self.PROGRAM)
+
 
 class TestTheUpdateSaysWhatHappened(Base):
     """When the update to the nightly channel failed, a second `yt-dlp -U` ran, and if that worked the log said "update

@@ -180,10 +180,9 @@ class EnvManager:
             self._logger.info("Extracting ffmpeg...")
 
             with tarfile.open(Config.FFMPEG_ARCHIVE, 'r:xz') as tf:
-                entry = next(
-                    (m for m in tf.getmembers() if m.name.endswith("/bin/ffmpeg") and m.isfile()),
-                    None
-                )
+                # Read up to ffmpeg only, which comes first: getmembers() unpacks the whole archive (560 MB with ffplay,
+                # ffprobe and the documentation) to list it, and extractfile() then starts over from the beginning.
+                entry = next((m for m in tf if m.name.endswith("/bin/ffmpeg") and m.isfile()), None)
                 if entry is None:
                     self._logger.error("❌ ffmpeg not found in tar.xz")
                     return self._use_system_ffmpeg()

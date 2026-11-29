@@ -63,8 +63,10 @@ class TestDownloaderCore(Base):
         self.assertEqual(args[args.index("--remux-video") + 1], Config.MERGE_FORMAT)
         self.assertIn("-N", args)
         self.assertEqual(args[args.index("-N") + 1], str(Config.CONCURRENT_FRAGMENTS))
-        self.assertIn("--http-chunk-size", args)
-        self.assertEqual(args[args.index("--http-chunk-size") + 1], Config.HTTP_CHUNK_SIZE)
+        # A file in one request: as 1 MiB range requests, one after another, a download took 18% to 176% longer (real
+        # yt-dlp, 20 to 400 Mbit/s at the 80 ms round trip to X's video servers). yt-dlp's X extractor sets no chunk
+        # size either.
+        self.assertNotIn("--http-chunk-size", args)
         self.assertIn("-P", args)
         self.assertEqual(args[args.index("-P") + 1], self.base)
         self.assertIn("%(id)s", args[args.index("-o") + 1])
@@ -250,7 +252,7 @@ class TestAFailedDownloadLogsWhatWentWrongNotItsProgress(Base):
     """yt-dlp writes its progress as updates separated by \\r, and the log turned each update into a line: one failed
     attempt of a 40 MiB download logged 329 lines, 311 of them progress (measured with the real yt-dlp). From about
     85 MiB on, yt-dlp's error was pushed out of the log panel, which keeps the last 900 to 1000 lines."""
-    TOTAL, FAIL_AT = 4 << 20, 3 << 20        # the server answers 500 from the fourth MiB on
+    TOTAL, FAIL_AT = 4 << 20, 3 << 20        # the connection drops after the third MiB; asked for the rest: 500
 
     def serve(self) -> str:
         total, fail_at = self.TOTAL, self.FAIL_AT
@@ -273,8 +275,9 @@ class TestAFailedDownloadLogsWhatWentWrongNotItsProgress(Base):
                 if m:
                     self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
                 self.end_headers()
+                self.close_connection = end >= fail_at          # less than promised: yt-dlp must not wait for the rest
                 try:
-                    self.wfile.write(b"\0" * (end - start + 1))
+                    self.wfile.write(b"\0" * (min(end + 1, fail_at) - start))
                 except OSError:
                     pass
 

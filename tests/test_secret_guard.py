@@ -1,8 +1,10 @@
 """What keeps logins out of Git: the .gitignore allow-list, and tools/check-secrets.sh with the git hooks that run it
 (nothing that looks like a login may be committed or pushed)."""
+import json
 import os
 import shutil
 import subprocess
+import tempfile
 import unittest
 
 from common import Base, PROJECT, git_ignores
@@ -12,17 +14,43 @@ HOOKS = ("pre-commit", "pre-push")
 TAB = "\t"
 # The samples are assembled here at run time: a line that looks like a login would make the guard refuse this very file.
 TOKEN = "ab12" * 10                      # 40 hex digits, the shape of an auth_token
+BINARY = b"\x89PNG\r\n\x1a\n\x00"        # git calls a file that holds a NUL byte binary
+# git as a test needs it: with an author, and without the settings of whoever runs the tests
+GIT_ENV = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="t",
+               GIT_AUTHOR_EMAIL="t@example.invalid", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid")
 
 
-def diff_of(path, *added):
-    """A unified diff that adds the file *path* holding the lines *added*."""
-    body = "".join(f"+{line}\n" for line in added)
-    return (f"diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n"
-            f"@@ -0,0 +1,{len(added)} @@\n{body}")
+def check(repo, *selection, env=GIT_ENV):
+    """tools/check-secrets.sh on what git selects in *repo*: ("diff", "--cached") is what pre-commit asks about."""
+    return subprocess.run(["sh", SCRIPT, *selection], cwd=repo, env=env, capture_output=True, encoding="utf-8",
+                          errors="replace", check=False)
 
 
-def scan(diff):
-    return subprocess.run(["sh", SCRIPT], input=diff, capture_output=True, text=True, check=False)
+def write_files(root, files):
+    """*files* is {path below *root*: str or bytes}."""
+    for path, content in files.items():
+        full = os.path.join(root, path)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "wb") as f:
+            f.write(content if isinstance(content, bytes) else content.encode())
+
+
+def scan_staged(changes, base=None):
+    """What pre-commit says about really staged files: a throw-away repository commits *base* ({path: content}), then
+    stages *changes* (the same; None removes the file)."""
+    with tempfile.TemporaryDirectory() as repo:
+        def git(*args):
+            subprocess.run(["git", "-C", repo, *args], env=GIT_ENV, capture_output=True, check=True)
+        git("init", "-q")
+        if base:
+            write_files(repo, base)
+            git("add", "-f", "-A")
+            git("commit", "-q", "-m", "base")
+        for path in (path for path, content in changes.items() if content is None):
+            os.remove(os.path.join(repo, path))
+        write_files(repo, {path: content for path, content in changes.items() if content is not None})
+        git("add", "-f", "-A")
+        return check(repo, "diff", "--cached")
 
 
 def cookie_export():
@@ -61,69 +89,141 @@ class TestScanner(unittest.TestCase):
     def test_a_login_is_refused_whatever_the_file_is_called(self):
         for label, (path, *lines) in self.LOGINS.items():
             with self.subTest(label):
-                result = scan(diff_of(path, *lines))
-                self.assertEqual(result.returncode, 1)
+                result = scan_staged({path: "".join(f"{line}\n" for line in lines)})
+                self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn(path, result.stderr)
                 self.assertNotIn(TOKEN, result.stderr)               # the value itself is never printed
 
     def test_files_that_must_never_be_committed_are_refused_by_name(self):
         for name in self.NAMES:
             with self.subTest(name):
-                result = scan(diff_of(name, "x"))
-                self.assertEqual(result.returncode, 1)
+                result = scan_staged({name: "x\n"})
+                self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn(name, result.stderr)
 
+    def test_the_shared_claude_settings_may_be_committed(self):
+        # The one settings.json that is not the program's own: the Claude Code permission rules every clone shares.
+        result = scan_staged({".claude/settings.json": '{"permissions": {"deny": ["Read(/settings.json)"]}}\n'})
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_no_other_settings_json_is_let_through(self):
+        for path in ("settings.json", "tests/settings.json", "sub/.claude/settings.json"):
+            with self.subTest(path):
+                result = scan_staged({path: "{}\n"})
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(f"  {path}: ", result.stderr)
+        # A newline in a folder's name must not cut the name in two, one half being the exempt path.
+        result = scan_staged({"x\n.claude/settings.json": "{}\n"})
+        self.assertEqual(result.returncode, 1, result.stderr)
+
+    def test_the_shared_claude_settings_is_still_searched_for_logins(self):
+        # Only its name is let through. The reason is asserted: a refusal for the name would prove nothing here.
+        result = scan_staged({".claude/settings.json": f'  "env": {{"X_AUTH_TOKEN": "{TOKEN}"}}\n'})
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(".claude/settings.json: an auth_token / ct0 value", result.stderr)
+        self.assertNotIn(TOKEN, result.stderr)
+
     def test_a_name_that_git_puts_in_quotes_is_checked_too(self):
-        # git writes a file name that holds ", \ or a tab C-quoted ("b/my \"cookies\".txt"), and the name rules saw
-        # the quoted text, so they let every such file through (measured with the real hook).
-        def quoted(path):
-            return '"' + path.replace("\\", "\\\\").replace('"', '\\"').replace(TAB, "\\t") + '"'
+        # In the text of a patch git writes a name that holds ", \ or a tab C-quoted ("my \"cookies\".txt"). The name
+        # rules once saw the quoted text and let every such file through (measured with the real hook).
         for name in ('my "cookies".txt', "back\\slash-cookies.txt", f"tab{TAB}cookies.txt", 'odd"dir/settings.json'):
             with self.subTest(name=name):
-                diff = (f"diff --git {quoted('a/' + name)} {quoted('b/' + name)}\nnew file mode 100644\n"
-                        f"--- /dev/null\n+++ {quoted('b/' + name)}\n@@ -0,0 +1 @@\n+harmless\n")
-                result = scan(diff)
+                result = scan_staged({name: "harmless\n"})
                 self.assertEqual(result.returncode, 1, result.stderr)
+
+    def test_names_with_spaces_and_chinese_are_checked_as_they_are(self):
+        refused = {"my folder/settings.json": "x\n", "備份 資料/cookies.txt": "x\n", "下載 紀錄.log": "x\n",
+                   "備份/.claude/settings.json": "x\n", "我的 影片 備份.dat": BINARY}
+        for path, content in refused.items():
+            with self.subTest(path):
+                result = scan_staged({path: content})
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(f"  {path}: ", result.stderr)
+        for path, content in (("docs/images/主畫面 截圖.png", BINARY), ("筆記 說明.md", "ordinary text\n")):
+            with self.subTest(path):
+                result = scan_staged({path: content})
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_login_in_a_file_whose_name_holds_spaces_is_still_found(self):
+        # git puts a TAB after such a name on the "+++" line. Left in the label, it shifts the columns the content
+        # rules read, and only the cookie-file rule would notice this line.
+        line = TAB.join([".x.com", "TRUE", "/", "FALSE", "0", "guest_id", "v1"])
+        for path in ("my notes.txt", "備份 筆記.txt"):
+            with self.subTest(path):
+                result = scan_staged({path: line + "\n"})
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(f"  {path}: a cookie-file line", result.stderr)
 
     def test_ordinary_code_is_left_alone(self):
         for label, (path, *lines) in self.ORDINARY.items():
             with self.subTest(label):
-                result = scan(diff_of(path, *lines))
+                result = scan_staged({path: "".join(f"{line}\n" for line in lines)})
                 self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_a_binary_file_is_refused_unless_it_is_a_runtime_bundle_or_a_readme_screenshot(self):
         # Binary content never reaches the line checks: a browser's cookie database without "cookie" in its name
         # (Chromium calls it "Cookies") or a renamed copy went through. The only binary files are the runtime bundles
         # and the screenshots of the README: PNGs directly in docs/images/ (.gitignore opens exactly that, too).
-        def binary(path, deleted=False):
-            change = "deleted file mode 100644" if deleted else "new file mode 100644"
-            ends = f"a/{path} and /dev/null" if deleted else f"/dev/null and b/{path}"
-            return f"diff --git a/{path} b/{path}\n{change}\nindex 0000000..1234567\nBinary files {ends} differ\n"
         for path in ("profile/Default/Cookies", "backup.dat", "screenshot.png", "docs/screenshot.png",
                      "docs/images/sub/x.png", "docs/images/Cookies", "docs/images/clip.mov"):
             with self.subTest(path):
-                result = scan(binary(path))
-                self.assertEqual(result.returncode, 1)
+                result = scan_staged({path: BINARY})
+                self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn(path, result.stderr)
-        self.assertEqual(scan(binary("bundled-runtime/linux-riscv64.tar.gz")).returncode, 0)
-        self.assertEqual(scan(binary("runtime/linux-x86_64.tar.gz")).returncode, 0)      # the folder's name until a925391
-        self.assertEqual(scan(binary("docs/images/main-window.png")).returncode, 0)
-        self.assertEqual(scan(binary("profile/Default/Cookies", deleted=True)).returncode, 0)    # removing one is the fix
+        for path in ("bundled-runtime/linux-riscv64.tar.gz", "docs/images/main-window.png",
+                     "runtime/linux-x86_64.tar.gz"):                                   # the folder's name until a925391
+            with self.subTest(path):
+                result = scan_staged({path: BINARY})
+                self.assertEqual(result.returncode, 0, result.stderr)
+        removed = scan_staged({"profile/Default/Cookies": None}, base={"profile/Default/Cookies": BINARY})
+        self.assertEqual(removed.returncode, 0, removed.stderr)                        # removing one is the fix
+
+    def test_a_renamed_file_is_checked_under_its_new_name(self):
+        # Without --no-renames the renamed file is still refused, but the finding names no file: git's NUL list then
+        # puts the "binary" mark in a record of its own, with an empty name, ahead of the two names. This test is here
+        # to require that the finding names backup.dat.
+        result = scan_staged({"docs/images/shot.png": None, "backup.dat": BINARY},
+                             base={"docs/images/shot.png": BINARY})
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("  backup.dat: a binary file", result.stderr)
 
     def test_removing_a_leaked_file_is_not_blocked(self):
-        deletion = ("diff --git a/settings.json b/settings.json\ndeleted file mode 100644\n"
-                    "--- a/settings.json\n+++ /dev/null\n@@ -1 +0,0 @@\n-{}\n")
-        self.assertEqual(scan(deletion).returncode, 0)
+        result = scan_staged({"settings.json": None}, base={"settings.json": "{}\n"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_it_refuses_when_git_cannot_be_asked(self):
+        # Nothing read must never count as nothing found, nor when it is run the old way, with a patch on stdin.
+        with tempfile.TemporaryDirectory() as repo:
+            subprocess.run(["git", "init", "-q", repo], env=GIT_ENV, check=True)
+            self.assertEqual(check(repo, "log", "no-such-commit").returncode, 2)
+            self.assertNotEqual(check(repo).returncode, 0)
+
+    def test_a_signed_commit_hides_none_of_its_binary_files(self):
+        # log.showSignature=true writes git's verdict in front of the first file in the NUL list, "binary" mark and all.
+        if shutil.which("ssh-keygen") is None:
+            self.skipTest("ssh-keygen is missing")
+        with tempfile.TemporaryDirectory() as folder:
+            key, repo = os.path.join(folder, "key"), os.path.join(folder, "repo")
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True)
+            subprocess.run(["git", "init", "-q", repo], env=GIT_ENV, check=True)
+            write_files(repo, {"backup.dat": BINARY})
+            for args in (("config", "gpg.format", "ssh"), ("config", "user.signingkey", key + ".pub"),
+                         ("config", "log.showSignature", "true"), ("add", "backup.dat")):
+                subprocess.run(["git", "-C", repo, *args], env=GIT_ENV, check=True)
+            signed = subprocess.run(["git", "-C", repo, "commit", "-q", "-S", "-m", "signed"], env=GIT_ENV,
+                                    capture_output=True, check=False)
+            if signed.returncode:
+                self.skipTest("this git cannot sign with ssh")
+            result = check(repo, "log", "HEAD")
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("  backup.dat: a binary file", result.stderr)
 
     def test_the_tracked_files_hold_no_login(self):
         if git_ignores("README.md") is None:
             self.skipTest("not a git checkout")
         empty = subprocess.run(["git", "-C", PROJECT, "hash-object", "-t", "tree", os.devnull],
                                capture_output=True, text=True, check=True).stdout.strip()
-        everything = subprocess.run(["git", "-C", PROJECT, "-c", "core.quotepath=off", "diff", "--no-color",
-                                     "--no-ext-diff", "-U0", empty],
-                                    capture_output=True, text=True, errors="replace", check=True).stdout
-        result = scan(everything)
+        result = check(PROJECT, "diff", empty, env=None)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_the_whole_history_can_be_pushed_to_a_new_remote(self):
@@ -132,10 +232,7 @@ class TestScanner(unittest.TestCase):
         # as a binary file, so the project's own history was refused and only --no-verify could push it.
         if git_ignores("README.md") is None:
             self.skipTest("not a git checkout")
-        history = subprocess.run(["git", "-C", PROJECT, "-c", "core.quotepath=off", "log", "-p", "-m", "--no-color",
-                                  "--no-ext-diff", "--format=", "--diff-filter=ACMRT", "HEAD"],
-                                 capture_output=True, text=True, errors="replace", check=True).stdout
-        result = scan(history)
+        result = check(PROJECT, "log", "HEAD", env=None)
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
@@ -225,6 +322,105 @@ class TestHooks(Base):
         self.assertEqual(on_remote, self.git("rev-parse", "main~1").stdout.strip())     # only the clean push got there
 
 
+    def add_remote(self):
+        """A bare repository as "origin" that already has the clean history."""
+        remote = os.path.join(self.base, "remote.git")
+        subprocess.run(["git", "init", "-q", "--bare", remote], env=self.env, check=True)
+        self.git("remote", "add", "origin", remote)
+        self.git("push", "-q", "origin", "main")
+        return remote
+
+    def assert_both_gates_refuse_what_is_staged(self, path):
+        """pre-commit refuses to commit and names *path*; with that hook skipped, pre-push does the same."""
+        committed = self.git("commit", "-q", "-m", "oops", check=False)
+        self.assert_refused(committed)
+        self.assertIn(f"  {path}: ", committed.stderr)
+        self.git("commit", "-q", "--no-verify", "-m", "hook skipped")
+        pushed = self.git("push", "origin", "main", check=False)
+        self.assert_refused(pushed)
+        self.assertIn(f"  {path}: ", pushed.stderr)
+
+    def assert_both_gates_refuse(self, path, content):
+        """Both gates refuse the new file *path*."""
+        self.add_remote()
+        write_files(self.repo, {path: content})
+        self.git("add", "-f", "--", path)
+        self.assert_both_gates_refuse_what_is_staged(path)
+
+    def assert_both_gates_refuse_a_rename(self, new):
+        """Both gates refuse notes.md, an ordinary text file the remote already has, once it is renamed to *new*."""
+        self.write("notes.md", "shopping list\nmilk\neggs\n")
+        self.git("add", "notes.md")
+        self.git("commit", "-q", "-m", "notes")
+        self.add_remote()
+        os.makedirs(os.path.dirname(os.path.join(self.repo, new)), exist_ok=True)
+        self.git("mv", "notes.md", new)
+        staged = self.git("diff", "--cached", "--name-status").stdout
+        self.assertEqual(staged, f"R100\tnotes.md\t{new}\n")                # a rename to git, not just a new file
+        self.assert_both_gates_refuse_what_is_staged(new)
+
+    def test_a_text_file_renamed_to_settings_json_is_refused_by_both_gates(self):
+        self.assert_both_gates_refuse_a_rename("settings.json")
+
+    def test_a_text_file_renamed_to_cookies_txt_is_refused_by_both_gates(self):
+        self.assert_both_gates_refuse_a_rename("cookies.txt")
+
+    def test_a_text_file_renamed_into_a_folder_ending_in_b_is_refused_by_both_gates(self):
+        self.assert_both_gates_refuse_a_rename("x b/.claude/settings.json")
+
+    def test_removing_a_forbidden_file_passes_both_gates_because_removing_it_is_the_fix(self):
+        # The policy: removing a file that should never have been committed is the fix, so neither gate stands in its
+        # way (they check what is added or changed, not what is removed).
+        remote = self.add_remote()
+        self.write("settings.json", "{}\n")
+        self.git("add", "-f", "settings.json")
+        # First, both gates are at work and refuse this very file: only then does "allowed" below mean something.
+        self.assert_refused(self.git("commit", "-q", "-m", "oops", check=False))
+        self.git("commit", "-q", "--no-verify", "-m", "hook skipped")
+        self.assert_refused(self.git("push", "origin", "main", check=False))
+        self.git("push", "-q", "--no-verify", "origin", "main")             # now the remote has the file
+        self.git("rm", "-q", "settings.json")
+        committed = self.git("commit", "-q", "-m", "remove it", check=False)
+        self.assertEqual(committed.returncode, 0, committed.stderr)
+        pushed = self.git("push", "origin", "main", check=False)
+        self.assertEqual(pushed.returncode, 0, pushed.stderr)
+        on_remote = subprocess.run(["git", "-C", remote, "rev-parse", "main"], env=self.env,
+                                   capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(on_remote, self.git("rev-parse", "main").stdout.strip())      # the removal did arrive
+
+    # The names were cut out of the "diff --git a/X b/X" line after its last " b/", so these two passed as
+    # .claude/settings.json and as docs/images/y.png (measured with real git).
+    def test_a_folder_ending_in_b_does_not_pass_as_the_shared_claude_settings(self):
+        self.assert_both_gates_refuse("x b/.claude/settings.json", "{}\n")
+
+    def test_a_folder_ending_in_b_does_not_pass_as_a_readme_screenshot(self):
+        self.assert_both_gates_refuse("x b/docs/images/y.png", BINARY)
+
+    def test_pre_push_sees_every_commit_whatever_the_users_git_settings_say(self):
+        # With log.diffMerges=off "git log" shows nothing for a merge, with log.showRoot=false nothing for a first
+        # commit: what only such a commit adds left the machine unchecked.
+        self.add_remote()
+        self.git("config", "log.diffMerges", "off")
+        self.git("config", "log.showRoot", "false")
+        self.git("switch", "-q", "-c", "side")
+        self.git("commit", "-q", "--allow-empty", "-m", "side")
+        self.git("switch", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "--no-commit", "side")
+        self.write("cookies.json", "{}\n")                              # in no commit but the merge itself
+        self.git("add", "-f", "cookies.json")
+        self.git("commit", "-q", "--no-verify", "-m", "merge")
+        pushed = self.git("push", "origin", "main", check=False)
+        self.assert_refused(pushed)
+        self.assertIn("  cookies.json: ", pushed.stderr)
+        self.git("checkout", "-q", "--orphan", "other")                 # keeps the files, tools/githooks among them
+        self.git("rm", "-q", "--cached", "cookies.json")
+        self.write("settings.json", "{}\n")
+        self.git("add", "-f", "settings.json")
+        self.git("commit", "-q", "--no-verify", "-m", "first commit of another history")
+        pushed = self.git("push", "origin", "other", check=False)
+        self.assert_refused(pushed)
+        self.assertIn("  settings.json: ", pushed.stderr)
+
     def test_a_link_that_became_a_file_is_scanned_by_both_gates(self):
         # A type change (T: a tracked link replaced by a file) was left out by --diff-filter=ACMR: nothing checked it.
         remote = os.path.join(self.base, "remote.git")
@@ -292,6 +488,18 @@ class TestGitignoreIsAnAllowList(unittest.TestCase):
         out = subprocess.run(["git", "-C", PROJECT, "ls-files", "-ci", "--exclude-standard", "-z"],
                              capture_output=True, text=True, check=True).stdout
         self.assertEqual([p for p in out.split("\0") if p], [])
+
+
+class TestSharedClaudeSettings(unittest.TestCase):
+    def test_it_holds_permission_rules_only(self):
+        # The one settings.json Git may track (AGENTS.md): no "env", no "hooks", nothing else that could carry a key.
+        path = os.path.join(PROJECT, ".claude", "settings.json")
+        if not os.path.exists(path):
+            return                                              # nothing to check; passing, not skipping, on purpose
+        with open(path, encoding="utf-8") as f:
+            settings = json.load(f)
+        self.assertIsInstance(settings, dict)
+        self.assertEqual([key for key in settings if key != "permissions"], [])
 
 
 if __name__ == "__main__":

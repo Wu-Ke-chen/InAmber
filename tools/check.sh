@@ -1,0 +1,95 @@
+#!/bin/sh
+# Developer check: prepare the environment, run the tests, run pyflakes. Usage: sh tools/check.sh [--gui]
+# Tests run on a virtual display (xvfb-run); --gui uses the current DISPLAY, so test windows open on it.
+# Last line: "CHECK tests=N skipped=M lint=K -> PASS|FAIL", exit status 0|1. CHECK_TIMEOUT: seconds (default 480).
+# CI: when it is not empty (a merge check or CI service sets it), skipped tests make the result FAIL.
+# Never runs sudo, apt or pip. No "set -e": a failing step still has to reach that last line.
+case "$*" in
+    "") gui= ;;
+    --gui) gui=1 ;;
+    *) echo "usage: sh tools/check.sh [--gui]" >&2; exit 2 ;;
+esac
+unset CDPATH    # with it set, cd may go somewhere else
+cd "$(dirname "$0")/.." || exit 1
+
+# The bundled runtime, prepared the way start_gui.sh does it (keep in sync with start_gui.sh): the stamp is written
+# last, so an interrupted unpacking starts over, and a bundle newer than the stamp means the project was updated.
+ARCH=$(uname -m)
+BUNDLE="bundled-runtime/linux-$ARCH.tar.gz"
+RUNTIME=".runtime/$ARCH"
+unpacked() { [ -f "$RUNTIME/.unpacked" ] && ! [ "$BUNDLE" -nt "$RUNTIME/.unpacked" ]; }
+if ! unpacked; then
+    echo "Unpacking $BUNDLE ..."
+    rm -rf "${RUNTIME:?}"
+    if ! { mkdir -p "$RUNTIME" && tar -xzf "$BUNDLE" -C "$RUNTIME" && touch "$RUNTIME/.unpacked"; }; then
+        echo "cannot unpack $BUNDLE"; echo "CHECK tests=0 skipped=0 lint=n/a -> FAIL"; exit 1
+    fi
+fi
+
+# A linked worktree lacks the untracked yt-dlp and ffmpeg: link those of the main worktree (git lists it first).
+main=$(git worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')
+if [ -n "$main" ] && [ "$main" != "$(pwd -P)" ]; then
+    for tool in yt-dlp ffmpeg; do
+        if [ -e "$tool" ] || [ -L "$tool" ]; then continue; fi    # never replace what is there
+        if [ -e "$main/$tool" ]; then ln -s "$main/$tool" "$tool" && echo "Linked $tool -> $main/$tool"
+        else echo "warning: $tool is missing, here and in $main"; fi
+    done
+fi
+
+log=$(mktemp) || exit 1
+trap 'rm -f "$log"' EXIT
+trap 'exit 1' HUP INT TERM    # so that the log is removed when interrupted, too
+limit=${CHECK_TIMEOUT:-480}
+# A hung run gets SIGABRT, on which faulthandler prints where every thread is.
+# By itself timeout moves to its own process group, where Ctrl+C and a caller stopping this group cannot reach it;
+# --foreground keeps it here. The price: on timeout only python itself gets the ABRT, not its child processes.
+set -- timeout --foreground -s ABRT "$limit" "$RUNTIME/bin/python" -X faulthandler -m unittest discover -s tests
+if [ -z "$gui" ] && command -v xvfb-run >/dev/null 2>&1; then
+    set -- env -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS xvfb-run -a "$@"
+elif [ -z "$gui" ]; then
+    echo "GUI tests will be skipped; install xvfb: sudo apt install xvfb"
+    set -- env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS "$@"
+fi
+# No core dump when the time limit aborts the tests. A limit of 0 does not stop it: RLIMIT_CORE is not applied to a
+# piped core handler (e.g. systemd-coredump); the kernel skips the dump only when the limit is exactly 1 byte.
+prlimit --core=1:1 --pid "$$"
+echo "Running the tests (about 2 minutes) ..."
+"$@" >"$log" 2>&1
+status=$?
+
+# Tcl may print noise after unittest's summary: find the summary lines, do not just read the end of the log.
+tests=$(sed -n 's/^Ran \([0-9][0-9]*\) tests\{0,1\} in .*/\1/p' "$log" | tail -n 1)
+result=$(grep -a -E '^(OK|FAILED)( \(|$)' "$log" | tail -n 1)
+skipped=$(printf '%s\n' "$result" | sed -n 's/.*skipped=\([0-9][0-9]*\).*/\1/p')
+skipped=${skipped:-0}
+passed=
+if [ "$status" -eq 0 ] && [ -n "$tests" ] && ! grep -a -q '^NO TESTS RAN' "$log"; then
+    case $result in OK*) passed=1 ;; esac
+fi
+if [ -n "$passed" ]; then tail -n 5 "$log"; else cat "$log"; fi
+if [ "$status" -eq 124 ]; then echo "tests timed out after $limit s"; fi
+
+# A missing pyflakes and a warning both exit 1, so ask for its version first.
+if ! python3 -m pyflakes --version >/dev/null 2>&1; then
+    echo "pyflakes is not available; install it: sudo apt install python3-pyflakes"
+    lint=n/a
+elif report=$(python3 -m pyflakes xdownloader tests 2>&1); then
+    lint=0
+else
+    printf '%s\n' "$report"
+    lint=$(printf '%s\n' "$report" | grep -c -E '^(xdownloader|tests)/[^:]+:[0-9]+:')    # one such line each
+    [ "$lint" -gt 0 ] || lint=1    # a failure that names no line still counts
+fi
+
+if [ "$skipped" -gt 0 ]; then
+    echo "Tests were skipped. Likely causes: no display (is xvfb installed?) or no real yt-dlp in the project folder."
+fi
+verdict=FAIL
+if [ -n "$passed" ] && [ "$lint" = 0 ]; then verdict=PASS; fi
+# Where CI is set, as in the merge gate, a skipped test is an unchecked one and must not get through.
+if [ -n "$CI" ] && [ "$skipped" -gt 0 ]; then
+    echo "CI is set, so skipped tests count as a failure."
+    verdict=FAIL
+fi
+echo "CHECK tests=${tests:-0} skipped=$skipped lint=$lint -> $verdict"
+[ "$verdict" = PASS ]

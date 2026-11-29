@@ -56,8 +56,9 @@ class DownloaderCore:
             "--no-progress",
             "-f", Config.FORMAT,
             "-S", Config.FORMAT_SORT,
+            # Fragments of a segmented (HLS) format, several at once. A plain file comes in one request: no
+            # --http-chunk-size, whose range requests yt-dlp sends one after another (18% to 176% slower, measured).
             "-N", str(Config.CONCURRENT_FRAGMENTS),
-            "--http-chunk-size", Config.HTTP_CHUNK_SIZE,
         ]
         cmd.extend(cookie_args)
         cmd.extend([

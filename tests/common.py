@@ -33,16 +33,23 @@ os.environ["XDG_CONFIG_HOME"] = SANDBOX_CONFIG
 atexit.register(shutil.rmtree, SANDBOX, ignore_errors=True)
 
 # Imported only now: the sandbox above has to exist before any xdownloader module is loaded. What the test modules take
-# from here is re-exported, which is what the noqa are for.
+# from here is re-exported.
 from xdownloader import sites
 from xdownloader.config import Config
-from xdownloader.cookies import BrowserCookieManager  # noqa: F401
-from xdownloader.core import DownloaderCore, DownloadThread  # noqa: F401
-from xdownloader.env import EnvManager  # noqa: F401
-from xdownloader.system import (  # noqa: F401
+from xdownloader.cookies import BrowserCookieManager
+from xdownloader.core import DownloaderCore, DownloadThread
+from xdownloader.env import EnvManager
+from xdownloader.system import (
     LockManager, ProcessManager, QueueManager, ShutdownRequested,
     atomic_write_lines, merge_unique, read_lines, setup_logger,
 )
+
+# Intentional re-exports for the test modules: pyflakes ignores noqa comments but counts names listed here as used.
+__all__ = [
+    "BrowserCookieManager", "Config", "DownloadThread", "DownloaderCore", "EnvManager", "LockManager",
+    "ProcessManager", "QueueManager", "ShutdownRequested",
+    "atomic_write_lines", "merge_unique", "read_lines", "setup_logger", "sites",
+]
 
 # Without any handler Python prints WARNING+ records to stderr; those are expected here.
 logging.getLogger("XDownloader").addHandler(logging.NullHandler())

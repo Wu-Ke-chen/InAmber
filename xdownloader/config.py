@@ -38,7 +38,6 @@ class Config:
     FORMAT               = "best[protocol^=http]/bestvideo+bestaudio/best"
     FORMAT_SORT          = "res,proto:https"    # highest resolution first (no cap), then prefer https
     CONCURRENT_FRAGMENTS = 4
-    HTTP_CHUNK_SIZE      = "1M"
     # %(id)s keeps file names unique: tweets with an identical (truncated) title and
     # multi-video tweets would otherwise overwrite existing files or be skipped as "already downloaded".
     # `.:50` keeps the first 50 characters; `.NB` also caps the field at N *bytes*: CJK / emoji names take
@@ -74,12 +73,14 @@ class Config:
     )
 
     _ARCH = platform.machine().lower()
+    # FFmpeg-Builds moved from github.com/BtbN to its own organisation in November 2026. The old address only redirects
+    # until a repository of that name is made again, and the SHA-256 list would then come from that repository too.
     if _ARCH in ("x86_64", "amd64"):
         YT_DLP_URL     = "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/yt-dlp_linux"
-        FFMPEG_URL     = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz"
+        FFMPEG_URL     = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz"
     elif _ARCH in ("aarch64", "arm64"):
         YT_DLP_URL     = "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/yt-dlp_linux_aarch64"
-        FFMPEG_URL     = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linuxarm64-gpl.tar.xz"
+        FFMPEG_URL     = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linuxarm64-gpl.tar.xz"
     else:
         # Architecture-independent zipapp (runs on any Linux with Python 3.10+)
         YT_DLP_URL     = "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/yt-dlp"

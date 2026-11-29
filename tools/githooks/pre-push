@@ -13,8 +13,7 @@ while read -r _ local_sha _ remote_sha; do
   else
     range="$local_sha --not --remotes=$remote"
   fi
-  # shellcheck disable=SC2086  (the range is several words on purpose)
-  git -c core.quotepath=off log -p -m --no-color --no-ext-diff --format= --diff-filter=ACMRT $range \
-    | sh "$root/tools/check-secrets.sh" || status=1
+  # shellcheck disable=SC2086  # the range is several words on purpose
+  sh "$root/tools/check-secrets.sh" log $range </dev/null || status=1    # </dev/null: the ref lines are the loop's
 done
 exit $status
