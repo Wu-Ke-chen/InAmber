@@ -12,13 +12,14 @@ import tempfile
 import threading
 import time
 import unittest
+import uuid
 from unittest import mock
 
 from common import (
     Base, Config, LockManager, PROJECT, ProcessManager, QueueManager, REAL_YTDLP, ShutdownRequested,
     atomic_write_lines, process_alive, read_lines, setup_logger, write_fake_ytdlp,
 )
-from xdownloader.system import host_env
+from xdownloader.system import host_env, rename_old_data_files
 
 
 HAS_DISPLAY = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
@@ -216,6 +217,68 @@ class TestFiles(Base):
         self.assertEqual(len(lg.handlers), 1)
 
 
+class TestOldDataFileNames(Base):
+    """list.txt and failed_list.txt are download_queue.txt and download_failed.txt now. An updated project must keep its
+    queue and its failed URLs, and a file under a current name must never be overwritten."""
+
+    def setUp(self):
+        super().setUp()
+        self.old_queue = os.path.join(self.base, "list.txt")
+        self.old_failed = os.path.join(self.base, "failed_list.txt")
+
+    def test_the_old_files_move_to_the_new_names(self):
+        atomic_write_lines(self.old_queue, ["https://x.com/a/status/1", "# a note"])
+        atomic_write_lines(self.old_failed, ["https://x.com/b/status/2"])
+        with self.assertLogs(self.log, "INFO") as logs:
+            rename_old_data_files(self.log)
+        self.assertEqual(read_lines(os.path.join(self.base, "download_queue.txt")),
+                         ["https://x.com/a/status/1", "# a note"])
+        self.assertEqual(read_lines(os.path.join(self.base, "download_failed.txt")), ["https://x.com/b/status/2"])
+        self.assertFalse(os.path.exists(self.old_queue) or os.path.exists(self.old_failed))
+        self.assertEqual([r.getMessage() for r in logs.records],
+                         ["Renamed list.txt to download_queue.txt.", "Renamed failed_list.txt to download_failed.txt."])
+
+    def test_a_file_under_the_new_name_is_never_replaced(self):
+        atomic_write_lines(self.old_queue, ["https://x.com/old/status/1"])
+        atomic_write_lines(Config.LIST_FILE, [])                       # even an empty one
+        with self.assertLogs(self.log, "WARNING") as logs:
+            rename_old_data_files(self.log)
+        self.assertEqual(read_lines(self.old_queue), ["https://x.com/old/status/1"])
+        self.assertEqual(read_lines(Config.LIST_FILE), [])
+        self.assertIn("list.txt is no longer used (this version uses download_queue.txt)", logs.output[0])
+
+    def test_nothing_to_rename_says_nothing_and_creates_nothing(self):
+        with self.assertNoLogs(self.log, "DEBUG"):
+            rename_old_data_files(self.log)
+        self.assertEqual(os.listdir(self.base), [])
+
+    def test_a_rename_that_fails_is_logged_and_keeps_the_old_file(self):
+        atomic_write_lines(self.old_queue, ["https://x.com/a/status/1"])
+        error = PermissionError(13, "Permission denied")
+        with mock.patch("os.rename", side_effect=error), self.assertLogs(self.log, "ERROR") as logs:
+            rename_old_data_files(self.log)
+        self.assertIn("Cannot rename list.txt to download_queue.txt", logs.output[0])
+        self.assertEqual(read_lines(self.old_queue), ["https://x.com/a/status/1"])
+        self.assertFalse(os.path.exists(Config.LIST_FILE))
+
+    def test_a_linked_queue_file_stays_a_link(self):
+        target = os.path.join(self.base, "synced.txt")
+        atomic_write_lines(target, ["https://x.com/a/status/1"])
+        os.symlink(target, self.old_queue)
+        rename_old_data_files(self.log)
+        self.assertEqual(os.readlink(Config.LIST_FILE), target)
+        self.assertEqual(read_lines(Config.LIST_FILE), ["https://x.com/a/status/1"])
+
+    def test_leftovers_of_an_unfinished_old_write_go_too(self):
+        leftover = f"{self.old_queue}.{uuid.uuid4().hex}.tmp"
+        with open(leftover, "w") as f:
+            f.write("x")
+        old = time.time() - 3600
+        os.utime(leftover, (old, old))
+        rename_old_data_files(self.log)
+        self.assertFalse(os.path.exists(leftover))
+
+
 class TestProcessManager(Base):
     def test_run_and_check(self):
         r = ProcessManager.run(["sh", "-c", "echo hi"], stdout=subprocess.PIPE, text=True)
@@ -324,7 +387,7 @@ class TestUnusableLockFile(Base):
     @unittest.skipUnless(HAS_DISPLAY, "needs a display")
     def test_the_app_explains_it(self):
         from xdownloader import gui
-        from xdownloader.i18n import t
+        from xdownloader.translations import t
         error = PermissionError(13, "Permission denied", Config.LOCK_FILE)
         with mock.patch.object(gui.LockManager, "acquire", side_effect=error), \
                 mock.patch.object(gui, "CustomMessageBox") as box, self.assertRaises(SystemExit) as exit_:
@@ -341,7 +404,7 @@ class TestUnusableLogFile(Base):
 
     def test_the_app_explains_it(self):
         from xdownloader import gui
-        from xdownloader.i18n import t
+        from xdownloader.translations import t
         error = PermissionError(13, "Permission denied", Config.LOG_FILE)
         with mock.patch.object(gui, "setup_logger", side_effect=error), \
                 mock.patch.object(gui, "CustomMessageBox") as box, self.assertRaises(SystemExit) as exit_:

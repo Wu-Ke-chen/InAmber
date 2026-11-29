@@ -32,7 +32,7 @@ class TestNormalizeAndExtract(Base):
             "https://x.com/a/status/1/video/1\n"          # duplicate after normalisation
             "https://x.com/b/status/2https://x.com/c/status/3\n"   # glued paste
             "https://x.com/d/status/4   my note here\n"   # trailing note
-            "[2026-09-28 17:50:24] https://twitter.com/e/status/5\n"  # old failed_list format
+            "[2026-09-28 17:50:24] https://twitter.com/e/status/5\n"  # an old format of the failed URLs
             "http://evil.example/https://x.com/g/status/7\n"
             "ftp://x.com/a\n"
             "just text\n"
@@ -99,7 +99,7 @@ class TestUrlsAsPeopleWriteThem(Base):
 
     def test_pages_of_x_that_are_not_a_post_do_not_count(self):
         # They were counted as valid URLs, went to yt-dlp, which hands them to its generic extractor (measured), and
-        # ended in failed_list.txt as "Unsupported URL".
+        # ended in download_failed.txt as "Unsupported URL".
         for url in ("https://x.com/", "https://x.com/someone", "https://x.com/someone/media", "https://twitter.com/home",
                     "https://x.com/search?q=cats", "https://x.com/i/bookmarks", "https://t.co/"):
             with self.subTest(url):

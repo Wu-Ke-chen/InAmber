@@ -7,7 +7,7 @@ Importing this module:
   * registers an atexit hook that deletes the sandbox.
 
 Every test additionally runs in its own temp "base" directory (see Base.setUp), so the real
-project files (list.txt, cookies.txt, logs, yt-dlp, ffmpeg, ...) are never touched.
+project files (download_queue.txt, cookies.txt, logs, yt-dlp, ffmpeg, ...) are never touched.
 """
 import atexit
 import logging
@@ -37,8 +37,8 @@ atexit.register(shutil.rmtree, SANDBOX, ignore_errors=True)
 from xdownloader import sites
 from xdownloader.config import Config
 from xdownloader.cookies import BrowserCookieManager
-from xdownloader.core import DownloaderCore, DownloadThread
-from xdownloader.env import EnvManager
+from xdownloader.dependencies import EnvManager
+from xdownloader.downloader import DownloaderCore, DownloadThread
 from xdownloader.system import (
     LockManager, ProcessManager, QueueManager, ShutdownRequested,
     atomic_write_lines, merge_unique, read_lines, setup_logger,
@@ -94,8 +94,8 @@ def point_config_to(base):
     Config.MISSING_DOWNLOAD_DIR = None
     Config.YT_DLP_EXE = os.path.join(base, "yt-dlp")
     Config.FFMPEG_EXE = os.path.join(base, "ffmpeg")
-    Config.LIST_FILE = os.path.join(base, "list.txt")
-    Config.FAILED_FILE = os.path.join(base, "failed_list.txt")
+    Config.LIST_FILE = os.path.join(base, "download_queue.txt")
+    Config.FAILED_FILE = os.path.join(base, "download_failed.txt")
     Config.LOCK_FILE = os.path.join(base, "downloader.lock")
     Config.LOG_FILE = os.path.join(base, "downloader.log")
     Config.PROCESSING_FILE = os.path.join(base, ".processing.list")

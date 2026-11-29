@@ -15,15 +15,22 @@ import customtkinter as ctk
 
 from . import __version__
 from .config import Config
-from .core import DownloadThread
-from .env import BIN_SUFFIX, EnvManager
-from .fsutil import folder_problem, remove_stale_temp_files
-from .i18n import LANGUAGE_LABELS, LANGUAGE_OPTIONS, format_log_entry, t
+from .dependencies import BIN_SUFFIX, EnvManager
+from .downloader import DownloadThread
+from .file_utils import folder_problem, remove_stale_temp_files
 from .sites import SITES, extract_urls
 from .system import (
-    LockManager, ProcessManager, QueueManager, atomic_write_lines,
-    host_env, merge_unique, read_lines, setup_logger,
+    LockManager,
+    ProcessManager,
+    QueueManager,
+    atomic_write_lines,
+    host_env,
+    merge_unique,
+    read_lines,
+    rename_old_data_files,
+    setup_logger,
 )
+from .translations import LANGUAGE_LABELS, LANGUAGE_OPTIONS, format_log_entry, t
 
 
 # --- Theme & widget helpers (change the look in one place) ---
@@ -773,6 +780,9 @@ class App(ctk.CTk):
             self._logger.warning("Stopped %d leftover yt-dlp process group(s) from an earlier run.", orphans)
         ProcessManager.remove_leftover_tmpdirs()         # what the children of that run left in the temporary folder
 
+        # Before anything reads them: an updated project may still have its queue under the earlier file name.
+        rename_old_data_files(self._logger)
+
         # What a write killed before its rename left behind (Config.load_settings() does the same for settings.json).
         for path in (Config.LIST_FILE, Config.PROCESSING_FILE, Config.FAILED_FILE,
                      *(os.path.join(Config.BASE_PATH, site.cookies_name) for site in SITES)):
@@ -889,14 +899,14 @@ class App(ctk.CTk):
             pending = read_lines(Config.LIST_FILE)
             urls = merge_unique(unfinished, pending)
             if unfinished:
-                # Hand the crash-resume queue over to list.txt (the editable list). Otherwise
+                # Hand the crash-resume queue over to download_queue.txt (the editable list). Otherwise
                 # a stale .processing.list was reloaded on every launch, even after the user
                 # cleared the list.
                 atomic_write_lines(Config.LIST_FILE, urls)
                 queue_mgr.clear()
-                source = ".processing.list (crash-resume) + list.txt"
+                source = ".processing.list (crash-resume) + download_queue.txt"
             else:
-                source = "list.txt"
+                source = "download_queue.txt"
         except OSError as e:
             self._logger.error("Failed to load initial list: %s", e)
             return
@@ -904,14 +914,17 @@ class App(ctk.CTk):
         if urls:
             self._listbox.insert("end", "\n".join(urls) + "\n")
             self._refresh_count()
-            self._logger.info("Loaded %d unfinished URL(s) from %s.", len(urls), source)
+            # Counted as the header counts: the saved list also holds lines without a URL to download (a note).
+            count = len(self._get_valid_urls())
+            if count:
+                self._logger.info("Loaded %d unfinished URL(s) from %s.", count, source)
 
     def _save_list(self):
         try:
             # As shown: a note, or a link that is not a supported URL, must not vanish when the window closes.
             atomic_write_lines(Config.LIST_FILE, merge_unique(self._box_lines()))
         except OSError as e:
-            self._logger.error("Cannot save list.txt: %s", e)
+            self._logger.error("Cannot save download_queue.txt: %s", e)
 
     def _on_closing(self, confirm: bool = True):
         """confirm=False (closing on a signal): no dialogs, they would block the shutdown."""
@@ -938,7 +951,7 @@ class App(ctk.CTk):
         if self._is_downloading:
             self._logger.warning("User forced termination. Cleaning up background processes...")
         else:
-            # Only save UI list to list.txt if we are not actively downloading.
+            # Only save UI list to download_queue.txt if we are not actively downloading.
             # During download, QueueManager handles the queue state via .processing.list
             self._save_list()
 

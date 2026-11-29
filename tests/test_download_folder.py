@@ -14,7 +14,7 @@ from unittest import mock
 from common import (
     Base, BrowserCookieManager, Config, DownloadThread, DownloaderCore, REAL_YTDLP, SANDBOX, close_app, sites,
 )
-from xdownloader import fsutil
+from xdownloader import file_utils
 
 HAS_DISPLAY = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 NOT_ROOT = unittest.skipIf(os.geteuid() == 0, "root ignores file permissions")
@@ -22,14 +22,14 @@ NOT_ROOT = unittest.skipIf(os.geteuid() == 0, "root ignores file permissions")
 
 class TestFolderProblem(Base):
     def test_a_normal_folder_is_fine_and_nothing_is_left_behind(self):
-        self.assertIsNone(fsutil.folder_problem(self.base))
+        self.assertIsNone(file_utils.folder_problem(self.base))
         self.assertEqual(os.listdir(self.base), [])
 
     @NOT_ROOT
     def test_a_folder_that_cannot_be_written_is_reported(self):
         for path in ("/usr/bin", "/proc", "/"):                     # not writable for a normal user
             with self.subTest(path=path):
-                code, detail = fsutil.folder_problem(path)
+                code, detail = file_utils.folder_problem(path)
                 self.assertEqual(code, "write")
                 self.assertTrue(detail)
 
@@ -39,7 +39,7 @@ class TestFolderProblem(Base):
         os.makedirs(folder)
         os.chmod(folder, 0o555)
         self.addCleanup(os.chmod, folder, 0o755)
-        self.assertEqual(fsutil.folder_problem(folder)[0], "write")
+        self.assertEqual(file_utils.folder_problem(folder)[0], "write")
 
 
 class TestFolderNamesThatYtDlpWouldChange(Base):
@@ -51,19 +51,19 @@ class TestFolderNamesThatYtDlpWouldChange(Base):
             for path in (os.path.join(self.base, "$XDL_TEST_VAR"), os.path.join(self.base, "${XDL_TEST_VAR}-videos"),
                          os.path.join(self.base, "trailing space "), os.path.join(self.base, os.fsdecode(b"bad-\xa4\xa4"))):
                 with self.subTest(path=path):
-                    self.assertEqual(fsutil.folder_problem(path)[0], "name")
+                    self.assertEqual(file_utils.folder_problem(path)[0], "name")
 
     def test_a_variable_that_does_not_exist_is_left_alone_by_yt_dlp_and_by_us(self):
         path = os.path.join(self.base, "$XDL_NO_SUCH_VARIABLE")
         os.makedirs(path)
-        self.assertIsNone(fsutil.folder_problem(path))
+        self.assertIsNone(file_utils.folder_problem(path))
 
     def test_ordinary_unusual_names_are_fine(self):
         for name in ("with space", "中文 資料夾", "100%(id)s", "back\\slash", "it's \"quoted\"", "emoji-😀", "trailing-dot."):
             with self.subTest(name=name):
                 path = os.path.join(self.base, name)
                 os.makedirs(path)
-                self.assertIsNone(fsutil.folder_problem(path))
+                self.assertIsNone(file_utils.folder_problem(path))
 
     def test_typed_variables_are_expanded_like_a_shell_does(self):
         with mock.patch.dict(os.environ, {"XDL_TEST_VAR": self.base}):
@@ -93,7 +93,7 @@ class TestFolderNamesThatYtDlpWouldChange(Base):
                              capture_output=True, text=True, env=env, check=True).stdout.strip()
         self.assertEqual(out, os.path.join(self.base, "expanded", "videos", "1.mp4"))     # not the folder we passed
         with mock.patch.dict(os.environ, {"XDL_TEST_VAR": "expanded"}):
-            self.assertEqual(fsutil.folder_problem(wanted)[0], "name")                      # ... so it is refused
+            self.assertEqual(file_utils.folder_problem(wanted)[0], "name")                  # ... so it is refused
 
 
 @NOT_ROOT
@@ -247,7 +247,7 @@ class TestSettingsPageRejectsUnusableFolders(Base):
 
     def test_losing_focus_does_not_create_a_folder(self):
         # Half-typed paths (or an Alt+Tab) used to create an empty folder and save it as the download folder.
-        from xdownloader.i18n import t
+        from xdownloader.translations import t
         before = Config.DOWNLOAD_DIR
         target = os.path.join(self.base, "half typed, then Alt+Tab")
         self.dialog._dir_entry.delete(0, "end")
@@ -394,7 +394,7 @@ class TestChosenFolderIsTakenExactly(Base):
         return box
 
     def test_a_folder_whose_name_ends_with_a_space_is_refused_not_replaced(self):
-        from xdownloader.i18n import t
+        from xdownloader.translations import t
         chosen = os.path.join(self.base, "videos ")
         os.mkdir(chosen)
         before = Config.DOWNLOAD_DIR

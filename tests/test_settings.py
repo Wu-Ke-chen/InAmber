@@ -481,7 +481,7 @@ class TestSettingsSaveFailure(Base):
     @unittest.skipUnless(HAS_DISPLAY, "needs a display")
     def test_the_settings_dialog_shows_it(self):
         from xdownloader import gui
-        from xdownloader.i18n import t
+        from xdownloader.translations import t
         self.install_fake_tools()
         app = gui.App()
         self.addCleanup(close_app, app)
@@ -513,10 +513,10 @@ class TestStaleSettingsTempFiles(Base):
         child = textwrap.dedent(f"""\
             import os, signal, sys
             sys.path.insert(0, {PROJECT!r})
-            from xdownloader import fsutil
+            from xdownloader import file_utils
             from xdownloader.config import Config
             Config.SETTINGS_FILE = {Config.SETTINGS_FILE!r}
-            fsutil.os.replace = lambda *args: os.kill(os.getpid(), signal.SIGKILL)
+            file_utils.os.replace = lambda *args: os.kill(os.getpid(), signal.SIGKILL)
             Config.save_settings()
         """)
         run = subprocess.run([sys.executable, "-I", "-B", "-c", child],
@@ -560,7 +560,7 @@ class TestStaleSettingsTempFiles(Base):
             self.temp_file(f"settings.json.{'g' * 32}.tmp"),                  # not hex
             self.temp_file(f"settings.json.{uuid.uuid4().hex}.tmp.old"),      # not ours
             self.temp_file(f"xsettings.json.{uuid.uuid4().hex}.tmp"),         # another file
-            self.temp_file(f"list.txt.{uuid.uuid4().hex}.tmp"),               # another file's temp file
+            self.temp_file(f"download_queue.txt.{uuid.uuid4().hex}.tmp"),     # another file's temp file
         ]
         Config.load_settings()
         for path in others + [folder, elsewhere]:
@@ -594,7 +594,7 @@ class TestMaxAttemptsSavedByHand(Base):
         with open(Config.SETTINGS_FILE, "w", encoding="utf-8") as f:
             json.dump({"max_retries": 4}, f)
         self.install_fake_tools()
-        with mock.patch("xdownloader.env.EnvManager.update_yt_dlp"):
+        with mock.patch("xdownloader.dependencies.EnvManager.update_yt_dlp"):
             app = gui.App()
         self.addCleanup(lambda: app._on_closing(confirm=False))
         app._on_settings()

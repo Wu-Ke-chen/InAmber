@@ -2,7 +2,7 @@ import json
 import os
 import platform
 
-from .fsutil import atomic_write_text, remove_stale_temp_files
+from .file_utils import atomic_write_text, remove_stale_temp_files
 
 
 class Config:
@@ -16,8 +16,8 @@ class Config:
     YT_DLP_EXE = os.path.join(BASE_PATH, "yt-dlp")
     FFMPEG_EXE = os.path.join(BASE_PATH, "ffmpeg")
 
-    LIST_FILE       = os.path.join(BASE_PATH, "list.txt")
-    FAILED_FILE     = os.path.join(BASE_PATH, "failed_list.txt")
+    LIST_FILE       = os.path.join(BASE_PATH, "download_queue.txt")
+    FAILED_FILE     = os.path.join(BASE_PATH, "download_failed.txt")
     LOCK_FILE       = os.path.join(BASE_PATH, "downloader.lock")
     LOG_FILE        = os.path.join(BASE_PATH, "downloader.log")
     PROCESSING_FILE = os.path.join(BASE_PATH, ".processing.list")

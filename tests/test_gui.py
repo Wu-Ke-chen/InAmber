@@ -123,11 +123,11 @@ class TestGui(unittest.TestCase):
         self.check(app._start_btn.cget("text") == "Download", "button label restored after update")
         self.check(self.listbox_text().split() == [
             "https://x.com/a/status/1", "https://x.com/b/status/2", "https://x.com/c/status/3"],
-            "crash-resume queue merged with list.txt (deduplicated)")
+            "crash-resume queue merged with download_queue.txt (deduplicated)")
         self.check(not os.path.exists(Config.PROCESSING_FILE),
                    ".processing.list handed over (no stale resurrection)")
         self.check(read_lines(Config.LIST_FILE) == self.listbox_text().split(),
-                   "list.txt persisted with merged list")
+                   "download_queue.txt persisted with merged list")
         self.check("3 valid" in app._count_label.cget("text"), "count label shows 3")
         self.check(not LockManager(logging.getLogger("t")).acquire(), "lock held by running App")
 
@@ -484,8 +484,8 @@ class TestTerminationSignals(unittest.TestCase):
 @unittest.skipUnless(HAS_DISPLAY, "needs a display")
 class TestStaleTempFilesOfTheOtherFiles(Base):
     """Only settings.json had the leftovers of a killed write (temp file written, rename not done) cleaned up. Those of
-    list.txt, .processing.list, failed_list.txt and the cookies file piled up next to the program for good; the last one
-    holds a session token."""
+    download_queue.txt, .processing.list, download_failed.txt and the cookies file piled up next to the program for
+    good; the last one holds a session token."""
 
     def temp_file(self, name, age=3600.0):
         path = os.path.join(self.base, f"{name}.{uuid.uuid4().hex}.tmp")
@@ -498,13 +498,49 @@ class TestStaleTempFilesOfTheOtherFiles(Base):
     def test_the_app_removes_them_at_startup_and_nothing_else(self):
         from xdownloader import gui
         self.install_fake_tools()
-        stale = [self.temp_file(name) for name in ("list.txt", ".processing.list", "failed_list.txt", sites.X.cookies_name)]
-        kept = [self.temp_file("list.txt", age=0),                    # a write that is running right now
+        # The earlier names too: the app renames those files, so nothing else would remove what is left of them.
+        names = ("download_queue.txt", ".processing.list", "download_failed.txt", sites.X.cookies_name,
+                 "list.txt", "failed_list.txt")
+        stale = [self.temp_file(name) for name in names]
+        kept = [self.temp_file("download_queue.txt", age=0),          # a write that is running right now
                 self.temp_file("notes.txt"), self.temp_file("downloader.log")]       # not files of ours
         app = gui.App()
         self.addCleanup(close_app, app)
         self.assertEqual([p for p in stale if os.path.exists(p)], [])
         self.assertEqual([p for p in kept if not os.path.exists(p)], [])
+
+
+@unittest.skipUnless(HAS_DISPLAY, "needs a display")
+class TestAnUpdatedProjectKeepsItsQueue(Base):
+    """list.txt and failed_list.txt have new names: the app has to take them over before it loads the queue, and only
+    once it holds the lock (an earlier version that is still running owns those files)."""
+
+    def setUp(self):
+        super().setUp()
+        self.install_fake_tools()
+        self.old_queue = os.path.join(self.base, "list.txt")
+        atomic_write_lines(self.old_queue, ["https://x.com/a/status/1"])
+
+    def test_the_old_queue_is_in_the_window_after_the_update(self):
+        from xdownloader import gui
+        old_failed = os.path.join(self.base, "failed_list.txt")
+        atomic_write_lines(old_failed, ["https://x.com/b/status/2"])
+        with mock.patch("xdownloader.dependencies.EnvManager.update_yt_dlp"):
+            app = gui.App()
+        self.addCleanup(close_app, app)
+        self.assertEqual(app._listbox.get("1.0", "end-1c").split(), ["https://x.com/a/status/1"])
+        self.assertEqual(read_lines(Config.FAILED_FILE), ["https://x.com/b/status/2"])
+        self.assertFalse(os.path.exists(self.old_queue) or os.path.exists(old_failed))
+
+    def test_nothing_is_renamed_while_another_instance_runs(self):
+        from xdownloader import gui
+        holder = LockManager(self.log)                     # an earlier version uses the same lock file
+        self.assertTrue(holder.acquire())
+        self.addCleanup(holder.release)
+        with mock.patch.object(gui.CustomMessageBox, "show", no_dialog_show), self.assertRaises(SystemExit):
+            gui.App()
+        self.assertEqual(read_lines(self.old_queue), ["https://x.com/a/status/1"])
+        self.assertFalse(os.path.exists(Config.LIST_FILE))
 
 
 @unittest.skipUnless(HAS_DISPLAY, "needs a display")
@@ -530,7 +566,7 @@ class TestMessageBoxFitsItsText(Base):
         return box
 
     def test_the_buttons_stay_inside_the_window_for_a_long_message(self):
-        from xdownloader.i18n import t
+        from xdownloader.translations import t
         box = self.box(t("msg_dir_bad_name", path=self.LONG_PATH))
         buttons = next(w for w in box.winfo_children() if isinstance(w, self.ctk.CTkFrame))
         self.assertGreaterEqual(buttons.winfo_height(), buttons.winfo_reqheight())          # not cut off
@@ -564,7 +600,7 @@ class TestStopButton(Base):
         return cond()
 
     def test_download_button_turns_into_stop(self):
-        with mock.patch("xdownloader.env.EnvManager.update_yt_dlp"):
+        with mock.patch("xdownloader.dependencies.EnvManager.update_yt_dlp"):
             app = self.gui.App()
         try:
             self.assertTrue(self.pump(app, lambda: not app._updating))
@@ -590,13 +626,14 @@ class TestStopButton(Base):
 @unittest.skipUnless(HAS_DISPLAY, "no display available")
 class TestLinesThatAreNotUrlsStayInTheList(Base):
     """A note in the queue box ("# for later"), a link of another site or an X page that is not a post vanished without a
-    word: after a batch the box held only the URLs still to do, and closing saved only the valid URLs to list.txt."""
+    word: after a batch the box held only the URLs still to do, and closing saved only the valid URLs to
+    download_queue.txt."""
 
     def setUp(self):
         super().setUp()
         self.install_fake_tools()
         from xdownloader import gui
-        with mock.patch("xdownloader.env.EnvManager.update_yt_dlp"):
+        with mock.patch("xdownloader.dependencies.EnvManager.update_yt_dlp"):
             self.app = gui.App()
         self.addCleanup(close_app, self.app, confirm=False)
         self.pump(lambda: not self.app._updating)
@@ -624,6 +661,37 @@ class TestLinesThatAreNotUrlsStayInTheList(Base):
         self.assertEqual(read_lines(Config.LIST_FILE), ["# for later", "https://x.com/a/status/1 the one with the cat"])
 
 
+@unittest.skipUnless(HAS_DISPLAY, "no display available")
+class TestTheStartupLogCountsOnlyUrls(Base):
+    """"Loaded N unfinished URL(s)" counted every line of the saved list: two URLs and a note were reported as 3, while
+    the header above the box said 2."""
+
+    def start_with(self, *saved):
+        """An app that starts with *saved* as the lines of its list, and the "Loaded" lines of its log panel."""
+        from xdownloader import gui
+        self.install_fake_tools()
+        atomic_write_lines(Config.LIST_FILE, list(saved))
+        with mock.patch("xdownloader.dependencies.EnvManager.update_yt_dlp"):
+            app = gui.App()
+        self.addCleanup(close_app, app)
+        app._gui_handler.drain()                           # what the start logged is in the panel now
+        return app, [line for line in app._log_box.get("1.0", "end").splitlines() if line.startswith("Loaded ")]
+
+    def test_a_note_and_a_second_spelling_of_a_url_are_not_counted(self):
+        saved = ["https://x.com/a/status/1", "# for later", "https://x.com/b/status/2", "https://x.com/a/status/1?s=20"]
+        app, loaded = self.start_with(*saved)
+        self.assertEqual(len(loaded), 1, loaded)
+        self.assertTrue(loaded[0].startswith("Loaded 2 unfinished URL(s) from "), loaded)
+        self.assertIn("2 valid", app._count_label.cget("text"))                    # the same number as the header
+        self.assertEqual(app._box_lines(), saved)                                  # all shown, only not all counted
+
+    def test_a_list_without_a_url_reports_none_and_stays_shown(self):
+        saved = ["# for later", "https://example.com/v/1"]
+        app, loaded = self.start_with(*saved)
+        self.assertEqual(loaded, [])
+        self.assertEqual(app._box_lines(), saved)
+
+
 class TestWindowDuringTheStartupUpdate(Base):
     """The window stays usable while yt-dlp is checked for updates at startup, and switching the language then refreshes
     the Download button."""
@@ -649,7 +717,7 @@ class TestWindowDuringTheStartupUpdate(Base):
             update_started.set()
             release_update.wait(timeout=5)
 
-        with mock.patch("xdownloader.env.EnvManager.update_yt_dlp", side_effect=mock_update, autospec=True):
+        with mock.patch("xdownloader.dependencies.EnvManager.update_yt_dlp", side_effect=mock_update, autospec=True):
             app = self.gui.App()
             try:
                 # Wait for update thread to enter mock_update

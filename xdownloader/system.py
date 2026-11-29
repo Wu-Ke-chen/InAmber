@@ -15,7 +15,7 @@ import time
 from typing import ClassVar
 
 from .config import Config
-from .fsutil import atomic_write_text
+from .file_utils import atomic_write_text, remove_stale_temp_files
 
 
 def host_env() -> dict[str, str]:
@@ -219,7 +219,7 @@ class ProcessManager:
 
         Our children are session leaders (start_new_session), so their session id equals their pid. A program
         shows up as argv[0], as argv[1] when a script runs through its interpreter, and as argv[3] when it runs
-        through a dynamic loader (`ld.so --library-path DIR program`, see env.py): look at all of argv.
+        through a dynamic loader (`ld.so --library-path DIR program`, see dependencies.py): look at all of argv.
         Call only while holding the single-instance lock. Returns the number of groups ended; 0 without /proc (a
         sandbox, a minimal chroot): there is nothing to find, and the program still has to start.
         """
@@ -246,7 +246,7 @@ class ProcessManager:
 # --- File helpers ---
 
 def atomic_write_lines(path: str, lines: list[str], mode: int | None = None):
-    """Writes one *lines* entry per line to *path* (atomically, see fsutil.atomic_write_text)."""
+    """Writes one *lines* entry per line to *path* (atomically, see file_utils.atomic_write_text)."""
     atomic_write_text(path, '\n'.join(lines) + ('\n' if lines else ''), mode)
 
 def read_lines(path: str) -> list[str]:
@@ -260,6 +260,30 @@ def read_lines(path: str) -> list[str]:
             return [line.strip() for line in f if line.strip()]
     except FileNotFoundError:
         return []
+
+
+def rename_old_data_files(logger: logging.Logger):
+    """Moves the data files of earlier versions to their current names, so that an updated project keeps its queue and
+    its failed URLs: list.txt is Config.LIST_FILE now, failed_list.txt Config.FAILED_FILE. A file that is already there
+    under the current name is never replaced. Call only while holding the single-instance lock: an earlier version
+    uses the same lock file, so none is running then.
+    """
+    for old_name, path in (("list.txt", Config.LIST_FILE), ("failed_list.txt", Config.FAILED_FILE)):
+        old_path = os.path.join(os.path.dirname(path), old_name)
+        remove_stale_temp_files(old_path)          # of a write an earlier version did not finish
+        if not os.path.lexists(old_path):
+            continue
+        new_name = os.path.basename(path)
+        if os.path.lexists(path):
+            logger.warning("%s is no longer used (this version uses %s). Move over what you still need, "
+                           "then delete it.", old_name, new_name)
+            continue
+        try:
+            os.rename(old_path, path)
+        except OSError as e:
+            logger.error("Cannot rename %s to %s: %s", old_name, new_name, e)
+        else:
+            logger.info("Renamed %s to %s.", old_name, new_name)
 
 
 # --- setup_logger ---

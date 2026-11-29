@@ -78,7 +78,7 @@ collect() {     # copies one library and, recursively, everything it needs
 for object in "$out/bin/python$python_version.bin" "$stdlib"/lib-dynload/*.so; do
     for dep in $(needed "$object"); do collect "$dep"; done
 done
-# The loader itself, and what yt-dlp and ffmpeg need where they can only run through it (see env.py).
+# The loader itself, and what yt-dlp and ffmpeg need where they can only run through it (see dependencies.py).
 for name in "$loader" libgcc_s.so.1 libmvec.so.1 libdl.so.2 libpthread.so.0 librt.so.1 libutil.so.1; do
     collect "$name"
 done

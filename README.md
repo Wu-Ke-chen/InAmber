@@ -19,8 +19,8 @@ The main window, top to bottom: the **Download Queue** (here with three example 
 | **📦 Nothing to Install** | The project brings its own Python and Tk: download it and run it. No root access, no package manager. |
 | **🖥️ Modern GUI** | Dark-themed desktop app — paste URLs, manage your queue, and watch real-time logs without touching a terminal. |
 | **🔄 Crash-proof Resume** | Unfinished tasks are atomically persisted to `.processing.list`. Even after a crash or power loss, they are put back into the queue on the next launch (press Download to continue). |
-| **📋 Double Buffer Queue** | A batch reads its queue from `.processing.list` while `list.txt` is released immediately, so a URL that a script appends to `list.txt` during a batch is kept for the next round. `list.txt` is the GUI's own saved list, though: while the window is open, edit the list in the window, not the file (see the FAQ). |
-| **🔁 Smart Retry & Error Isolation** | Each URL is tried up to 3 times in total (the first try plus 2 retries, 5 s apart; change it under Settings → Advanced → Max Attempts). Errors that retrying cannot fix are not retried. If the network is down (3 URLs in a row fail that way), the batch stops and those URLs stay in the list instead of ending up in `failed_list.txt`. On failure, the URL is appended to `failed_list.txt` without blocking the remaining downloads. |
+| **📋 Double Buffer Queue** | A batch reads its queue from `.processing.list` while `download_queue.txt` is released immediately, so a URL that a script appends to `download_queue.txt` during a batch is kept for the next round. `download_queue.txt` is the GUI's own saved list, though: while the window is open, edit the list in the window, not the file (see the FAQ). |
+| **🔁 Smart Retry & Error Isolation** | Each URL is tried up to 3 times in total (the first try plus 2 retries, 5 s apart; change it under Settings → Advanced → Max Attempts). Errors that retrying cannot fix are not retried. If the network is down (3 URLs in a row fail that way), the batch stops and those URLs stay in the list instead of ending up in `download_failed.txt`. On failure, the URL is appended to `download_failed.txt` without blocking the remaining downloads. |
 | **🔒 Single Instance Protection** | OS-level file lock (`flock`) prevents duplicate processes from corrupting files. |
 | **⬆️ Auto-update yt-dlp** | Checks for yt-dlp updates once at GUI startup, in the background (Download is enabled when it finishes), to keep downloads working. |
 | **🛡️ Argument Injection Protection** | The `--` separator ends yt-dlp's option parsing, so nothing in the URL list can be read as an option (for example `--exec`). |
@@ -107,7 +107,7 @@ in `gui_startup.log`.
 - **Success**: Videos saved in the download folder (the project root unless you
   [choose another one](#choosing-another-download-folder)) as `UploaderName_TweetTitle_ID.mp4`, or `.mkv` if you
   [picked that container](#using-the-window) (the ID keeps names unique).
-- **Failure**: Failed URLs recorded in `failed_list.txt`. Paste them back into the queue to retry.
+- **Failure**: Failed URLs recorded in `download_failed.txt`. Paste them back into the queue to retry.
 - **Logs**: Full details in `downloader.log`.
 
 ### Using the window
@@ -116,8 +116,8 @@ Main window:
 
 - Queue box: one URL per line. The header counts the valid ones ("Download Queue (N valid URL(s) entered)"): links to
   X posts, broadcasts and Spaces, and `t.co` short links; X's home page or a profile page does not count. Other lines
-  (a note, a link to another site) are not downloaded and stay in the box. The queue is saved to `list.txt` as shown
-  when you close the window and loaded again on the next start.
+  (a note, a link to another site) are not downloaded and stay in the box. The queue is saved to `download_queue.txt`
+  as shown when you close the window and loaded again on the next start.
 - Right-click the queue box for **Paste URL** and **Clear List**; the **Clear List** button empties the box too.
 - **Settings** opens the Settings window (below).
 - **Download** and **Stop** are the same button (Step 3). While yt-dlp is checked for updates at startup it reads
@@ -211,14 +211,21 @@ the app once with `sudo`, which leaves files owned by root. Give the folder back
 `sudo chown -R "$USER" .` (run it in the project folder), or delete the two files
 (`sudo rm downloader.lock downloader.log`).
 
-**Q: Why did a line disappear when I edited `list.txt` while the window was open?**
+**Q: I updated the program. Where are `list.txt` and `failed_list.txt`?**
 
-The window owns `list.txt`: it loads the file once at start and writes its list back on **Download** and on close. A
-line that was added to the file but is not in the window when you press **Download** is dropped, and a line appended in
-the few milliseconds while the file is rewritten (start and end of a batch) can be lost. Add URLs in the window;
-appending to the file from a script is only reliable in the middle of a batch.
+They are now called `download_queue.txt` and `download_failed.txt`. The first start after the update renames them, so
+your queue and your failed URLs are kept. If a file with the new name already exists, the old one is left as it is and
+is not read, and the log says so: move over what you still need, then delete it. A script of your own that appends
+URLs to `list.txt` has to be changed to use `download_queue.txt`.
 
-**Q: Why do URLs end up in `failed_list.txt`?**
+**Q: Why did a line disappear when I edited `download_queue.txt` while the window was open?**
+
+The window owns `download_queue.txt`: it loads the file once at start and writes its list back on **Download** and on
+close. A line that was added to the file but is not in the window when you press **Download** is dropped, and a line
+appended in the few milliseconds while the file is rewritten (start and end of a batch) can be lost. Add URLs in the
+window; appending to the file from a script is only reliable in the middle of a batch.
+
+**Q: Why do URLs end up in `download_failed.txt`?**
 
 The reason is in `downloader.log` (and the log panel), on the lines marked `yt-dlp:`. Common causes:
 
@@ -270,12 +277,12 @@ X-Downloader/
 ├── xdownloader/        # The program (python3 -m xdownloader); each module is described under Architecture
 │   ├── config.py
 │   ├── sites.py
-│   ├── fsutil.py
+│   ├── file_utils.py
 │   ├── system.py
 │   ├── cookies.py
-│   ├── env.py
-│   ├── core.py
-│   ├── i18n.py
+│   ├── dependencies.py
+│   ├── downloader.py
+│   ├── translations.py
 │   └── gui.py
 ├── start_gui.sh        # Linux launch script (installs nothing)
 ├── bundled-runtime/    # The bundled Python and Tk, one archive per CPU (see bundled-runtime/README.md)
@@ -287,7 +294,7 @@ X-Downloader/
 ├── LICENSE             # GNU General Public License, version 3
 ├── .worktreeinclude    # Git-ignored files to copy into a new git worktree
 ├── cookies.txt         # Optional: X login cookies (only needed if no browser is logged in)
-├── list.txt            # Tweet URLs to download
+├── download_queue.txt  # Tweet URLs to download
 ├── yt-dlp              # yt-dlp binary (auto-downloaded on first run)
 ├── ffmpeg              # FFmpeg binary (auto-downloaded on first run)
 └── README.md           # This document
@@ -301,7 +308,7 @@ Auto-generated at runtime:
 ├── .processing.list    # Active download queue (internal)
 ├── downloader.lock     # Empty file of the single-instance lock (stays; only a running program holds the lock)
 ├── downloader.log      # Full execution log (with tracebacks)
-├── failed_list.txt     # Failed URLs (one per line)
+├── download_failed.txt # Failed URLs (one per line)
 └── gui_startup.log     # GUI startup errors (written by the launch script)
 ```
 
@@ -309,24 +316,25 @@ Auto-generated at runtime:
 
 ## Architecture
 
-Dependencies only point downwards: `gui → (core, i18n) → (cookies, env) → (sites, system) → config → fsutil`.
+Dependencies only point downwards:
+`gui → (downloader, translations) → (cookies, dependencies) → (sites, system) → config → file_utils`.
 The backend never imports the GUI, so it can be driven or tested without a display.
 
 The program runs on the bundled runtime, not on the system's Python: `bundled-runtime/README.md` explains what is in it
 and how to rebuild it. It carries its own C library, so yt-dlp, ffmpeg and the other programs it starts are the only
-link to the host; they must never inherit a plain `LD_LIBRARY_PATH` (see `_LOADER_SCRIPT` in `env.py`), nor the bundle's
-CA list and Tcl/Tk paths that `bin/python` exports for itself (`system.host_env()` removes them).
+link to the host; they must never inherit a plain `LD_LIBRARY_PATH` (see `_LOADER_SCRIPT` in `dependencies.py`), nor
+the bundle's CA list and Tcl/Tk paths that `bin/python` exports for itself (`system.host_env()` removes them).
 
 | Module | Responsibility |
 |---|---|
-| `fsutil.py` | `atomic_write_text()` (temp file + fsync + replace), `remove_stale_temp_files()` (deletes what a killed write left behind), `folder_problem()` (why a folder cannot be the download folder: unusable name, or nothing can be created in it). No dependency on the rest of the package. |
+| `file_utils.py` | `atomic_write_text()` (temp file + fsync + replace), `remove_stale_temp_files()` (deletes what a killed write left behind), `folder_problem()` (why a folder cannot be the download folder: unusable name, or nothing can be created in it). No dependency on the rest of the package. |
 | `config.py` | `Config`: paths, retries, timeouts, language, yt-dlp format/output template, tool URLs, `settings.json` persistence. |
 | `sites.py` | `Site` (URL prefixes, cookie domains, login cookie, non-retryable errors), `extract_urls()`, `normalize_url()`. |
-| `system.py` | `ProcessManager` (tracks/kills child process groups), `LockManager` (flock single instance), `QueueManager` (`.processing.list` resume), `atomic_write_lines()`, `setup_logger()`. |
+| `system.py` | `ProcessManager` (tracks/kills child process groups), `LockManager` (flock single instance), `QueueManager` (`.processing.list` resume), `atomic_write_lines()`, `rename_old_data_files()` (renames the data files of earlier versions), `setup_logger()`. |
 | `cookies.py` | `BrowserCookieManager`: finds the browser profile logged into a site (or a valid cookies file) and picks one cookie source for the whole batch. |
-| `env.py` | `EnvManager`: detects `yt-dlp` / `ffmpeg`, auto-downloads if missing, updates yt-dlp; where the system cannot start them (Alpine, NixOS), runs them through the bundled dynamic loader. |
-| `core.py` | `DownloaderCore` (yt-dlp call, retries) and `DownloadThread` (queue → dependencies → cookies → download loop). |
-| `i18n.py` | `TRANSLATIONS` (UI), `LOG_TRANSLATIONS` / `LOG_ARG_TRANSLATIONS` (one table per language), `t()`, `format_log_entry()`. |
+| `dependencies.py` | `EnvManager`: detects `yt-dlp` / `ffmpeg`, auto-downloads if missing, updates yt-dlp; where the system cannot start them (Alpine, NixOS), runs them through the bundled dynamic loader. |
+| `downloader.py` | `DownloaderCore` (yt-dlp call, retries) and `DownloadThread` (queue → dependencies → cookies → download loop). |
+| `translations.py` | `TRANSLATIONS` (UI), `LOG_TRANSLATIONS` / `LOG_ARG_TRANSLATIONS` (one table per language), `t()`, `format_log_entry()`. |
 | `gui.py` | CustomTkinter GUI: `App`, `SettingsDialog`, `CustomMessageBox` (dialogs share `_Dialog`), `GUILogHandler`, `Theme` (colors/fonts). |
 
 ### How to extend
@@ -336,10 +344,11 @@ CA list and Tcl/Tk paths that `bin/python` exports for itself (`system.host_env(
   `cookies_name` (the file in the project folder that holds its cookies; X keeps `cookies.txt`). Optional field:
   `canonical_url` (the part of a URL to keep; when set, it also decides which of the site's URLs count: X's profile
   pages do not).
-  Add the site's `login_hint` to `LOG_ARG_TRANSLATIONS` in `i18n.py` as well (`tests/test_i18n.py` fails until you do).
+  Add the site's `login_hint` to `LOG_ARG_TRANSLATIONS` in `translations.py` as well
+  (`tests/test_translations.py` fails until you do).
 - **Add a language**: add it to `Config.SUPPORTED_LANGUAGES`, then add its entries to `LANGUAGE_OPTIONS`,
-  `TRANSLATIONS`, `LOG_TRANSLATIONS` and `LOG_ARG_TRANSLATIONS` in `i18n.py` (data only, no code). `tests/test_i18n.py`
-  checks that every UI string and log message is covered.
+  `TRANSLATIONS`, `LOG_TRANSLATIONS` and `LOG_ARG_TRANSLATIONS` in `translations.py` (data only, no code).
+  `tests/test_translations.py` checks that every UI string and log message is covered.
 - **Add a log message**: write it in English and add its translation to
   `LOG_TRANSLATIONS_ZH` (the same test enforces it).
 - **Change quality / file names / retries / timeouts**: edit `Config` in `config.py` (`FORMAT_SORT` caps nothing by
@@ -364,7 +373,7 @@ Everything is logged to `downloader.log` (and the GUI log panel). Run the backen
 ## Testing
 
 The suite runs fully offline: it uses a fake `yt-dlp`, a throwaway `HOME` and temp directories,
-so your real browsers, `cookies.txt`, `list.txt` and logs are never touched.
+so your real browsers, `cookies.txt`, `download_queue.txt` and logs are never touched.
 
 ```bash
 .runtime/$(uname -m)/bin/python -m unittest discover -s tests -v
@@ -375,10 +384,10 @@ without one. Tests that use the real `yt-dlp` binary (e.g. output-template lengt
 missing. The fake `yt-dlp` of the test suite is a bash script, so the tests need bash even though the program does not.
 The tests of `.gitignore` and of the commit guard need `git`; without it they are skipped, and most of them are also
 skipped in a copy that has no `.git` folder. A single file runs from inside `tests/`:
-`cd tests && ../.runtime/$(uname -m)/bin/python -m unittest test_i18n`.
+`cd tests && ../.runtime/$(uname -m)/bin/python -m unittest test_translations`.
 
-`tests/test_i18n.py` and `tests/test_extension_points.py` double as executable documentation of the extension
-points above.
+`tests/test_translations.py` and `tests/test_extension_points.py` double as executable documentation of the
+extension points above.
 
 ---
 

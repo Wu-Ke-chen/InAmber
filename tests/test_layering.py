@@ -13,14 +13,14 @@ PKG_DIR = Path(__file__).resolve().parents[1] / "xdownloader"
 # __init__ is -1: every module may import it and it may import none, because importing any submodule runs it first.
 LAYERS = {
     "__init__": -1,
-    "fsutil": 0,
+    "file_utils": 0,
     "config": 1,
     "sites": 2,
     "system": 2,
     "cookies": 3,
-    "env": 3,
-    "core": 4,
-    "i18n": 4,
+    "dependencies": 3,
+    "downloader": 4,
+    "translations": 4,
     "gui": 5,
     "__main__": 6,
 }
@@ -88,9 +88,9 @@ class TestLayering(unittest.TestCase):
         self.assertEqual(problems, [], "\n" + "\n".join(problems))
 
     def test_an_upward_import_is_reported(self):
-        problems = import_problems(self.package({"fsutil": "from . import gui\n", "gui": ""}))
+        problems = import_problems(self.package({"file_utils": "from . import gui\n", "gui": ""}))
         self.assertEqual(len(problems), 1, problems)
-        self.assertIn("fsutil.py:1: fsutil (layer 0) imports gui (layer 5)", problems[0])
+        self.assertIn("file_utils.py:1: file_utils (layer 0) imports gui (layer 5)", problems[0])
 
     def test_a_module_missing_from_the_table_is_reported(self):
         problems = table_problems(self.package(dict.fromkeys([*LAYERS, "newcomer"], "")))
@@ -100,18 +100,18 @@ class TestLayering(unittest.TestCase):
     def test_each_form_of_import_is_judged_by_layer(self):
         # ({module: source} to write, problems expected). "from <package> import m" only means module m if m.py exists.
         cases = [
-            ({"fsutil": "import xdownloader.gui"}, 1),
-            ({"fsutil": "from xdownloader import gui", "gui": ""}, 1),
-            ({"fsutil": "from xdownloader.gui import x"}, 1),
-            ({"fsutil": "from . import gui as g", "gui": ""}, 1),
-            ({"fsutil": "from .gui import x"}, 1),
-            ({"fsutil": "def f():\n    from . import gui", "gui": ""}, 1),
-            ({"fsutil": "if TYPE_CHECKING:\n    from . import gui", "gui": ""}, 1),
+            ({"file_utils": "import xdownloader.gui"}, 1),
+            ({"file_utils": "from xdownloader import gui", "gui": ""}, 1),
+            ({"file_utils": "from xdownloader.gui import x"}, 1),
+            ({"file_utils": "from . import gui as g", "gui": ""}, 1),
+            ({"file_utils": "from .gui import x"}, 1),
+            ({"file_utils": "def f():\n    from . import gui", "gui": ""}, 1),
+            ({"file_utils": "if TYPE_CHECKING:\n    from . import gui", "gui": ""}, 1),
             ({"sites": "from . import system", "system": ""}, 1),   # the same layer
             ({"gui": "from . import config", "config": ""}, 0),     # downward
-            ({"fsutil": "from . import __version__"}, 0),           # a name from __init__, not a module
-            ({"fsutil": "import xdownloader"}, 0),
-            ({"fsutil": "import os"}, 0),
+            ({"file_utils": "from . import __version__"}, 0),           # a name from __init__, not a module
+            ({"file_utils": "import xdownloader"}, 0),
+            ({"file_utils": "import os"}, 0),
         ]
         for files, expected in cases:
             with self.subTest(files=files):
