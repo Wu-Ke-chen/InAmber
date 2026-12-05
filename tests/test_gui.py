@@ -474,7 +474,7 @@ class TestTerminationSignals(unittest.TestCase):
                 self.assert_closed_cleanly(base, child, ytdlp)
 
     def test_an_ignored_sigint_stays_ignored(self):
-        # start_gui.sh starts the app in the background, where SIGINT is ignored: keep it that way.
+        # start.sh starts the app in the background, where SIGINT is ignored: keep it that way.
         base, child, ytdlp = self.start_app("ignore-sigint")
         self.assertEqual(child.stdout.readline().strip(), "SIGINT: ignored")
         child.send_signal(signal.SIGTERM)
@@ -484,7 +484,7 @@ class TestTerminationSignals(unittest.TestCase):
 @unittest.skipUnless(HAS_DISPLAY, "needs a display")
 class TestStaleTempFilesOfTheOtherFiles(Base):
     """Only settings.json had the leftovers of a killed write (temp file written, rename not done) cleaned up. Those of
-    download_queue.txt, .processing.list, download_failed.txt and the cookies file piled up next to the program for
+    download_queue.txt, .processing.list, failed_urls.txt and the cookies file piled up next to the program for
     good; the last one holds a session token."""
 
     def temp_file(self, name, age=3600.0):
@@ -499,11 +499,11 @@ class TestStaleTempFilesOfTheOtherFiles(Base):
         from xdownloader import gui
         self.install_fake_tools()
         # The earlier names too: the app renames those files, so nothing else would remove what is left of them.
-        names = ("download_queue.txt", ".processing.list", "download_failed.txt", sites.X.cookies_name,
-                 "list.txt", "failed_list.txt")
+        names = ("download_queue.txt", ".processing.list", "failed_urls.txt", sites.X.cookies_name,
+                 "list.txt", "failed_list.txt", "download_failed.txt")
         stale = [self.temp_file(name) for name in names]
         kept = [self.temp_file("download_queue.txt", age=0),          # a write that is running right now
-                self.temp_file("notes.txt"), self.temp_file("downloader.log")]       # not files of ours
+                self.temp_file("notes.txt"), self.temp_file("download.log")]       # not files of ours
         app = gui.App()
         self.addCleanup(close_app, app)
         self.assertEqual([p for p in stale if os.path.exists(p)], [])
@@ -512,7 +512,7 @@ class TestStaleTempFilesOfTheOtherFiles(Base):
 
 @unittest.skipUnless(HAS_DISPLAY, "needs a display")
 class TestAnUpdatedProjectKeepsItsQueue(Base):
-    """list.txt and failed_list.txt have new names: the app has to take them over before it loads the queue, and only
+    """Data files of earlier versions have new names: the app has to take them over before it loads the queue, and only
     once it holds the lock (an earlier version that is still running owns those files)."""
 
     def setUp(self):
@@ -577,6 +577,29 @@ class TestMessageBoxFitsItsText(Base):
         box = self.box("Done.")
         self.assertEqual((box.winfo_width(), box.winfo_height()), (400, 200))
 
+    def test_a_message_taller_than_the_screen_keeps_its_buttons_on_it(self):
+        # A folder path of thousands of characters (typed or pasted, longer than Linux allows) made the error box 1850 px
+        # tall, its buttons below the bottom of a 1080 px screen. Such a message now scrolls in a box that fits.
+        from xdownloader.translations import t
+        path = "/" + "/".join(["a-folder-name-that-is-rather-long"] * 150)               # about 5000 characters
+        message = t("msg_dir_create_failed", error=OSError(36, "File name too long", path))
+        box = self.box(message)
+        screen = box.winfo_screenheight()
+        buttons = next(w for w in box.winfo_children() if isinstance(w, self.ctk.CTkFrame))
+        self.assertGreaterEqual(box.winfo_rooty(), 0)
+        self.assertLessEqual(box.winfo_rooty() + box.winfo_height(), screen)
+        self.assertLessEqual(buttons.winfo_rooty() + buttons.winfo_height(), screen)
+        shown = [w for w in box.winfo_children() if isinstance(w, self.ctk.CTkTextbox)]
+        self.assertEqual([w.get("1.0", "end-1c") for w in shown], [message])               # all of it, to scroll
+
+    def test_a_message_of_100_kb_does_not_end_the_program(self):
+        # The URL list pasted into the folder field by mistake: the error quoted it all, and a window that tall made X
+        # refuse it ("BadAlloc"), which ended the program.
+        from xdownloader.translations import t
+        message = t("msg_dir_create_failed", error=OSError(36, "File name too long", "x" * 100_000))
+        box = self.box(message)
+        self.assertLessEqual(box.winfo_rooty() + box.winfo_height(), box.winfo_screenheight())
+
 
 @unittest.skipUnless(HAS_DISPLAY, "no display available")
 class TestStopButton(Base):
@@ -625,9 +648,8 @@ class TestStopButton(Base):
 
 @unittest.skipUnless(HAS_DISPLAY, "no display available")
 class TestLinesThatAreNotUrlsStayInTheList(Base):
-    """A note in the queue box ("# for later"), a link of another site or an X page that is not a post vanished without a
-    word: after a batch the box held only the URLs still to do, and closing saved only the valid URLs to
-    download_queue.txt."""
+    """A note in the queue box ("# for later") or an X page that is not a post vanished without a word: after a batch
+    the box held only the URLs still to do, and closing saved only the valid URLs to download_queue.txt."""
 
     def setUp(self):
         super().setUp()
@@ -649,16 +671,111 @@ class TestLinesThatAreNotUrlsStayInTheList(Base):
         return [line for line in self.app._listbox.get("1.0", "end-1c").splitlines() if line.strip()]
 
     def test_a_batch_leaves_them_in_the_list(self):
-        self.app._listbox.insert("end", "# for later\nhttps://x.com/ok/status/1\nhttps://example.com/v/1\n")
+        self.app._listbox.insert("end", "# for later\nhttps://x.com/ok/status/1\nhttps://x.com/someone\n")
         self.app._on_start_download()
         self.assertTrue(self.pump(lambda: not self.app._is_downloading))
         self.assertEqual(len(self.calls()), 1)                         # only the post was downloaded
-        self.assertEqual(self.lines(), ["# for later", "https://example.com/v/1"])
+        self.assertEqual(self.lines(), ["# for later", "https://x.com/someone"])
+
+    def test_a_line_starting_with_a_hash_is_a_note(self):
+        # How a URL is kept for later (yt-dlp's batch files have the same rule): it is neither counted nor downloaded.
+        self.app._listbox.insert("end", "# https://x.com/ok/status/9 for later\nhttps://x.com/ok/status/1\n")
+        self.app._refresh_count()
+        self.assertIn("1 valid", self.app._count_label.cget("text"))
+        self.app._on_start_download()
+        self.assertTrue(self.pump(lambda: not self.app._is_downloading))
+        self.assertEqual(len(self.calls()), 1)
+        self.assertEqual(self.lines(), ["# https://x.com/ok/status/9 for later"])
 
     def test_closing_saves_the_list_as_it_is_shown(self):
         self.app._listbox.insert("end", "# for later\nhttps://x.com/a/status/1 the one with the cat\n")
         self.app._on_closing(confirm=False)
         self.assertEqual(read_lines(Config.LIST_FILE), ["# for later", "https://x.com/a/status/1 the one with the cat"])
+
+
+@unittest.skipUnless(HAS_DISPLAY, "no display available")
+class TestUrlsOfOtherSites(Base):
+    """Only X URLs counted and were downloaded: a link of any other site stayed in the box as a note."""
+
+    def setUp(self):
+        super().setUp()
+        self.install_fake_tools()
+        from xdownloader import gui
+        with mock.patch("xdownloader.dependencies.EnvManager.update_yt_dlp"):
+            self.app = gui.App()
+        self.addCleanup(close_app, self.app, confirm=False)
+        deadline = time.time() + 15
+        while self.app._updating and time.time() < deadline:
+            self.app.update()
+            time.sleep(0.02)
+
+    def test_they_are_counted_and_downloaded(self):
+        self.app._listbox.insert("end", "https://www.youtube.com/watch?v=AbC123xyz\nhttps://video.example/v/1\n")
+        self.app._refresh_count()
+        self.assertIn("2 valid", self.app._count_label.cget("text"))
+        self.app._on_start_download()
+        deadline = time.time() + 15
+        while self.app._is_downloading and time.time() < deadline:
+            self.app.update()
+            time.sleep(0.02)
+        self.assertFalse(self.app._is_downloading)
+        self.assertEqual(len(self.calls()), 2)
+        self.assertEqual(self.app._box_lines(), [])
+
+
+@unittest.skipUnless(HAS_DISPLAY, "no display available")
+class TestPastingOverTheQueue(Base):
+    """Tk on X11 pastes next to the selected text instead of over it, and makes Ctrl+A an Emacs key (go to the start of
+    the line): selecting the list and pasting a new one kept both, and the old URLs were downloaded again."""
+    OLD = ["https://x.com/old/status/1", "https://x.com/old/status/2"]
+    NEW = "https://x.com/new/status/3"
+
+    def setUp(self):
+        super().setUp()
+        self.install_fake_tools()
+        from xdownloader import gui
+        with mock.patch("xdownloader.dependencies.EnvManager.update_yt_dlp"):
+            self.app = gui.App()
+        self.addCleanup(close_app, self.app, confirm=False)
+        self.box = self.app._listbox
+        self.box.insert("end", "\n".join(self.OLD) + "\n")
+        self.app.clipboard_clear()
+        self.app.clipboard_append(self.NEW)
+
+    def press(self, *keys):
+        self.box.focus_force()
+        self.app.update()
+        for key in keys:
+            self.app.focus_get().event_generate(f"<{key}>")
+        self.app.update()
+
+    def select_all(self):
+        self.box.tag_add("sel", "1.0", "end")
+
+    def test_ctrl_a_selects_the_whole_list(self):
+        for keys in ("Control-a", "Control-Lock-Key-A"):                   # also with Caps Lock on
+            with self.subTest(keys=keys):
+                self.box.tag_remove("sel", "1.0", "end")
+                self.press(keys)
+                self.assertEqual(self.box.get("sel.first", "sel.last").split(), self.OLD)
+
+    def test_ctrl_v_replaces_the_selected_text(self):
+        self.select_all()
+        self.press("Control-v")
+        self.assertEqual(self.app._box_lines(), [self.NEW])
+        self.assertIn("1 valid", self.app._count_label.cget("text"))
+
+    def test_the_paste_menu_replaces_it_too(self):
+        self.select_all()
+        self.app._on_context_paste()
+        self.assertEqual(self.app._box_lines(), [self.NEW])
+
+    def test_with_nothing_to_paste_the_selected_text_stays(self):
+        self.app.clipboard_clear()
+        self.select_all()
+        self.press("Control-v")
+        self.app._on_context_paste()
+        self.assertEqual(self.app._box_lines(), self.OLD)
 
 
 @unittest.skipUnless(HAS_DISPLAY, "no display available")
@@ -686,7 +803,7 @@ class TestTheStartupLogCountsOnlyUrls(Base):
         self.assertEqual(app._box_lines(), saved)                                  # all shown, only not all counted
 
     def test_a_list_without_a_url_reports_none_and_stays_shown(self):
-        saved = ["# for later", "https://example.com/v/1"]
+        saved = ["# for later", "# https://example.com/v/1"]
         app, loaded = self.start_with(*saved)
         self.assertEqual(loaded, [])
         self.assertEqual(app._box_lines(), saved)

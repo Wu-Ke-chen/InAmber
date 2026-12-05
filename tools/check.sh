@@ -12,7 +12,7 @@ esac
 unset CDPATH    # with it set, cd may go somewhere else
 cd "$(dirname "$0")/.." || exit 1
 
-# The bundled runtime, prepared the way start_gui.sh does it (keep in sync with start_gui.sh): the stamp is written
+# The bundled runtime, prepared the way start.sh does it (keep in sync with start.sh): the stamp is written
 # last, so an interrupted unpacking starts over, and a bundle newer than the stamp means the project was updated.
 ARCH=$(uname -m)
 BUNDLE="bundled-runtime/linux-$ARCH.tar.gz"

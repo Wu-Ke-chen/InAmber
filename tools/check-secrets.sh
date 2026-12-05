@@ -50,7 +50,7 @@ out=$(
   # Names that must never be committed: cookie files, the program's own data, logs, downloads.
   # Exempt: the tracked Claude Code permission rules. -x -F: this path only; another settings.json may hold user data.
   paths | grep -v -x -F '.claude/settings.json' \
-        | grep -i -E '(^|/)settings\.json$|(^|/)(download_(queue|failed)|(failed_)?list)\.txt$|\.log(\.[0-9]+)?$|cookie[^/]*\.(txt|json|sqlite|db|jar)$|\.(mp4|mkv|webm|m4a|part|ytdl)$' \
+        | grep -i -E '(^|/)settings\.json$|(^|/)(download_(queue|failed)|failed_urls|(failed_)?list)\.txt$|\.log(\.[0-9]+)?$|cookie[^/]*\.(txt|json|sqlite|db|jar)$|\.(mp4|mkv|webm|m4a|part|ytdl)$' \
         | say 'a file that holds login data, personal data or a download'
   # Binary content never reaches the line checks below (a browser's cookie database, whatever it is called). The
   # exceptions: the runtime bundles, and the PNG screenshots of the README directly in docs/images/ (as .gitignore).

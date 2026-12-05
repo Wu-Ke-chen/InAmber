@@ -161,6 +161,60 @@ class TestSettingsBackendReliability(unittest.TestCase):
         self.assertEqual(Config.MAX_RETRIES, 2)
 
 
+class TestTheBrowserForOtherSites(unittest.TestCase):
+    """Settings → Advanced: the browser whose login the sites without one of their own get ("": none, a guest)."""
+
+    def setUp(self):
+        self.base = new_base()
+        self.addCleanup(shutil.rmtree, self.base, ignore_errors=True)
+
+    def test_it_is_saved_and_loaded(self):
+        for browser in ("firefox", "", *Config.SUPPORTED_BROWSERS):
+            with self.subTest(browser=browser):
+                Config.OTHER_SITES_BROWSER = browser
+                self.assertTrue(Config.save_settings())
+                Config.OTHER_SITES_BROWSER = "unknown"
+                Config.load_settings()
+                self.assertEqual(Config.OTHER_SITES_BROWSER, browser)
+
+    def test_a_value_it_cannot_use_is_left_alone(self):
+        for value in (None, 12, ["firefox"], "netscape", "Firefox", " firefox"):
+            with self.subTest(value=value):
+                with open(Config.SETTINGS_FILE, "w", encoding="utf-8") as f:
+                    json.dump({"other_sites_browser": value}, f)
+                Config.OTHER_SITES_BROWSER = "chrome"
+                Config.load_settings()
+                self.assertEqual(Config.OTHER_SITES_BROWSER, "chrome")
+
+    @unittest.skipUnless(HAS_DISPLAY, "no display available")
+    def test_it_is_chosen_in_the_window_and_not_during_a_download(self):
+        app = gui.App()
+        self.addCleanup(force_close_app, app)
+        pump(app, lambda: app._start_btn.cget("state") == "normal", 10)
+        app._on_settings()
+        pump(app, timeout=0.2)
+        dlg = app._settings_window
+        dlg._show_tab("Advanced")
+        pump(app, timeout=0.1)
+        self.assertEqual(dlg._browser_opt.get(), "Off")
+        self.assertEqual(list(dlg._browser_opt.cget("values")), ["Off", *Config.SUPPORTED_BROWSERS])
+        for value, saved in (("chrome", "chrome"), ("Off", ""), ("firefox", "firefox")):
+            dlg._on_other_sites_browser_change(value)
+            self.assertEqual(Config.OTHER_SITES_BROWSER, saved)
+            with open(Config.SETTINGS_FILE, encoding="utf-8") as f:
+                self.assertEqual(json.load(f)["other_sites_browser"], saved)
+
+        app._is_downloading = True
+        with mock.patch("xdownloader.gui.CustomMessageBox.show", autospec=True,
+                        side_effect=lambda s: (s.destroy(), True)[1]) as m_box:
+            dlg._browser_opt.set("Off")
+            dlg._on_other_sites_browser_change("Off")
+            self.assertTrue(m_box.called)
+        self.assertEqual(Config.OTHER_SITES_BROWSER, "firefox")
+        self.assertEqual(dlg._browser_opt.get(), "firefox")
+        app._is_downloading = False
+
+
 @unittest.skipUnless(HAS_DISPLAY, "no display available")
 class TestSettingsGuiComprehensive(unittest.TestCase):
     """Exhaustive GUI validation: tab navigation, language, directory inputs, and dialogs."""
@@ -466,6 +520,77 @@ class TestSettingsGuiComprehensive(unittest.TestCase):
             self.assertEqual(args[args.index("-P") + 1], fmt_dir)
 
         dlg.destroy()
+
+
+@unittest.skipUnless(HAS_DISPLAY, "no display available")
+class TestAClosedSettingsWindowIsFreed(unittest.TestCase):
+    """CustomTkinter binds handlers to every widget (bind_all) and never removes them: a click handler for each window,
+    wheel and Shift handlers for each scrollable frame. Every Settings window that was closed stayed in memory (about
+    80 KB each), and every click or wheel step ran the handlers of all of them (10 ms per wheel step after 450)."""
+    GLOBAL = ("<Button-1>", "<Button-4>", "<Button-5>", "<KeyPress-Shift_L>", "<KeyPress-Shift_R>",
+              "<KeyRelease-Shift_L>", "<KeyRelease-Shift_R>")
+
+    def setUp(self):
+        self.base = new_base()
+        self.addCleanup(shutil.rmtree, self.base, ignore_errors=True)
+        self.app = gui.App()
+        self.addCleanup(force_close_app, self.app)
+
+    def handlers(self):
+        return {seq: len([line for line in self.app.bind_all(seq).split("\n") if line.strip()]) for seq in self.GLOBAL}
+
+    def test_closing_it_removes_its_handlers_and_frees_it(self):
+        import gc
+        import weakref
+        at_start = self.handlers()
+        windows = []
+        for _ in range(3):
+            self.app._on_settings()
+            pump(self.app, timeout=0.05)
+            windows.append(weakref.ref(self.app._settings_window))
+            self.assertEqual(self.handlers(), {seq: n + 1 for seq, n in at_start.items()})   # its own, still bound
+            self.app._settings_window._on_close()
+            pump(self.app, timeout=0.05)
+            self.assertEqual(self.handlers(), at_start)
+        gc.collect()
+        self.assertEqual([window() for window in windows[:-1]], [None, None])   # the last one: App._settings_window
+
+    def test_closing_the_app_with_the_window_open_raises_nothing(self):
+        # Closing the app destroys the open window first: what the window takes back must not be deleted twice (that
+        # stopped the root's destroy half way, and tkinter went on using the dead window as its default).
+        import customtkinter as ctk
+        self.app._on_settings()
+        pump(self.app, timeout=0.05)
+        errors, real = [], ctk.CTk.destroy
+
+        def destroy(window):
+            try:
+                real(window)
+            except Exception as e:
+                errors.append(e)
+                raise
+        with mock.patch.object(ctk.CTk, "destroy", destroy):
+            self.app._on_closing(confirm=False)
+        self.assertEqual(errors, [])
+
+    def test_a_closed_message_box_or_log_window_is_freed_too(self):
+        # CustomTkinter also kept every window it made in its DPI table, for good, and left each one's click handler.
+        import gc
+        import weakref
+        at_start = self.handlers()
+        box = gui.CustomMessageBox(self.app, "T", "A message.")
+        pump(self.app, timeout=0.05)
+        closed = [weakref.ref(box)]
+        box._on_yes()
+        del box
+        self.app._on_expand_log()
+        pump(self.app, timeout=0.05)
+        closed.append(weakref.ref(self.app._log_window))
+        self.app.tk.eval(self.app._log_window.protocol("WM_DELETE_WINDOW"))       # its [X]
+        pump(self.app, timeout=0.05)
+        gc.collect()
+        self.assertEqual([window() for window in closed], [None, None])
+        self.assertEqual(self.handlers(), at_start)                                # their click handlers too
 
 
 class TestSettingsSaveFailure(Base):

@@ -1,4 +1,4 @@
-"""start_gui.sh: starts the program on a machine that has nothing but the basic shell tools.
+"""start.sh: starts the program on a machine that has nothing but the basic shell tools.
 
 PATH holds only those tools, so a launcher that reaches for python3, sudo, pip, curl or a package manager fails here,
 and the script runs under `sh` (dash on most systems, so bash-only syntax fails too).
@@ -23,7 +23,7 @@ STAYS_ALIVE = '#!/bin/sh\necho "$(pwd)|$*" >> started.log\nexec sleep 3\n'
 class TestLauncher(unittest.TestCase):
     def setUp(self):
         self.project = tempfile.mkdtemp(prefix="專案 資料夾_", dir=SANDBOX)
-        shutil.copy(os.path.join(PROJECT, "start_gui.sh"), self.project)
+        shutil.copy(os.path.join(PROJECT, "start.sh"), self.project)
         os.mkdir(os.path.join(self.project, "bundled-runtime"))
         self.bundle = os.path.join(self.project, "bundled-runtime", f"linux-{ARCH}.tar.gz")
         self.unpacked = os.path.join(self.project, ".runtime", ARCH)
@@ -48,7 +48,7 @@ class TestLauncher(unittest.TestCase):
 
     def launch(self) -> subprocess.CompletedProcess:
         return subprocess.run(
-            ["sh", "start_gui.sh"], cwd=self.project, env={"PATH": self.tools, "DISPLAY": ":0"},
+            ["sh", "start.sh"], cwd=self.project, env={"PATH": self.tools, "DISPLAY": ":0"},
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60,
             check=False,
         )
@@ -151,7 +151,7 @@ class TestLauncher(unittest.TestCase):
         # project folder), and one that cannot be opened (left by a run with sudo) stopped every launch, with the old
         # log shown as the reason.
         self.make_bundle()
-        log = os.path.join(self.project, "gui_startup.log")
+        log = os.path.join(self.project, "startup_error.log")
         umask = os.umask(0o022)
         self.addCleanup(os.umask, umask)
         for n, mode in enumerate((0o666, 0o444), 1):
@@ -164,6 +164,15 @@ class TestLauncher(unittest.TestCase):
                 self.assertEqual(len(self.started()), n)                # the program was started
                 self.assertEqual(stat.S_IMODE(os.stat(log).st_mode), 0o644)
 
+    def test_the_log_under_its_earlier_name_goes(self):
+        # gui_startup.log is startup_error.log now. Left behind, it would sit next to the new one with a stale text.
+        self.make_bundle()
+        old = os.path.join(self.project, "gui_startup.log")
+        open(old, "w").close()
+        result = self.launch()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertFalse(os.path.exists(old))
+
     def test_a_second_launch_waits_while_another_one_unpacks(self):
         # A double click on the first start ran two launchers that unpacked into the same folder at once, and one of
         # them started the program on a runtime that was still being written (measured: 4 rounds of 15).
@@ -175,7 +184,7 @@ class TestLauncher(unittest.TestCase):
         os.makedirs(lock)
         with open(os.path.join(lock, "pid"), "w") as f:
             f.write(f"{other.pid}\n")
-        launcher = subprocess.Popen(["sh", "start_gui.sh"], cwd=self.project, env={"PATH": self.tools, "DISPLAY": ":0"},
+        launcher = subprocess.Popen(["sh", "start.sh"], cwd=self.project, env={"PATH": self.tools, "DISPLAY": ":0"},
                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         self.addCleanup(lambda: launcher.poll() is None and launcher.kill())
         time.sleep(2)
@@ -207,7 +216,7 @@ class TestLauncher(unittest.TestCase):
     def test_cdpath_leads_neither_the_script_nor_bin_python_astray(self):
         # With CDPATH set, cd looks there first, and with "." in it (a common setting) dash and bash print where they
         # went: the real bin/python starts with rt=$(cd "$(dirname "$0")/.." && pwd -P), which then held the path
-        # twice, and the program could not start (measured). The script was started as "sh <folder>/start_gui.sh".
+        # twice, and the program could not start (measured). The script was started as "sh <folder>/start.sh".
         self.make_bundle('#!/bin/sh\nrt=$(cd "$(dirname "$0")/.." && pwd -P)\n'
                          'case $rt in *"\n"*) rt="(the path twice)" ;; esac\n'
                          'echo "$(pwd)|$rt|$*" >> started.log\nexec sleep 3\n')
@@ -218,7 +227,7 @@ class TestLauncher(unittest.TestCase):
             with self.subTest(CDPATH=cdpath):
                 open(os.path.join(self.project, "started.log"), "w").close()
                 result = subprocess.run(
-                    ["sh", os.path.join(name, "start_gui.sh")], cwd=os.path.dirname(self.project),
+                    ["sh", os.path.join(name, "start.sh")], cwd=os.path.dirname(self.project),
                     env={"PATH": self.tools, "DISPLAY": ":0", "CDPATH": cdpath},
                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60,
                     check=False,

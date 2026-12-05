@@ -44,6 +44,7 @@ class TestNormalizeAndExtract(Base):
             "https://x.com/c/status/3",
             "https://x.com/d/status/4",
             "https://twitter.com/e/status/5",
+            "http://evil.example/",                         # another site: yt-dlp decides
             "https://x.com/g/status/7",
             "https://www.x.com/f/status/6",
         ])
@@ -55,7 +56,7 @@ class TestNormalizeAndExtract(Base):
         self.assertIs(sites.find_site("https://t.co/AbC123xyz"), sites.X)
         self.assertEqual(sites.normalize_url("https://t.co/AbC123xyz?amp=1/"), "https://t.co/AbC123xyz")
         self.assertIsNone(sites.find_site("http://t.co/AbC123xyz"))
-        self.assertIsNone(sites.find_site("https://t.com/AbC123xyz"))
+        self.assertIs(sites.find_site("https://t.com/AbC123xyz"), sites.GENERIC)     # another site, not X
         self.assertEqual(sites.extract_urls("see https://t.co/AbC123xyz\nhttps://t.co/AbC123xyz/"),
                          ["https://t.co/AbC123xyz"])
         cmd = DownloaderCore(self.log)._base_cmd("https://t.co/AbC123xyz", [])
@@ -99,7 +100,7 @@ class TestUrlsAsPeopleWriteThem(Base):
 
     def test_pages_of_x_that_are_not_a_post_do_not_count(self):
         # They were counted as valid URLs, went to yt-dlp, which hands them to its generic extractor (measured), and
-        # ended in download_failed.txt as "Unsupported URL".
+        # ended in failed_urls.txt as "Unsupported URL".
         for url in ("https://x.com/", "https://x.com/someone", "https://x.com/someone/media", "https://twitter.com/home",
                     "https://x.com/search?q=cats", "https://x.com/i/bookmarks", "https://t.co/"):
             with self.subTest(url):
@@ -125,6 +126,66 @@ class TestUrlsAsPeopleWriteThem(Base):
         text = "https://t.co/AbC123xyz\u200b\nhttps://x.com/a/status/2\ufeff https://t.co/Def\u200d456uvw"
         self.assertEqual(sites.extract_urls(text),
                          ["https://t.co/AbC123xyz", "https://x.com/a/status/2", "https://t.co/Def456uvw"])
+
+
+class TestNotesInTheList(Base):
+    """A line starting with "#" is a note, as in yt-dlp's batch files: it is how a URL is kept for later. Without the
+    rule the only notes were lines without a URL of a supported site, and with every site supported a note that names
+    a link would be downloaded."""
+
+    def test_a_line_starting_with_a_hash_is_a_note(self):
+        text = ("# https://x.com/a/status/1\n"
+                "   #https://x.com/b/status/2 kept for later\n"
+                "\u200b# https://x.com/c/status/3\n"                  # invisible characters do not hide the "#"
+                "https://x.com/d/status/4 #not-a-note https://x.com/e/status/5\n")
+        self.assertEqual(sites.extract_urls(text), ["https://x.com/d/status/4", "https://x.com/e/status/5"])
+
+    def test_lines_are_split_where_the_queue_box_splits_them(self):
+        # The box keeps the lines without a URL through a batch, split with str.splitlines(), which also breaks at
+        # U+2028: had the note rule seen one line here, the URL would be neither downloaded nor kept.
+        self.assertEqual(sites.extract_urls("# note\u2028https://x.com/a/status/1"), ["https://x.com/a/status/1"])
+
+
+class TestOtherSites(Base):
+    """Only X URLs counted: a URL of any other site stayed in the box as a note, although yt-dlp downloads from more than
+    a thousand sites. Now every http(s) URL counts, and yt-dlp decides; X's own rules stay as they were."""
+
+    def test_any_other_http_url_counts_as_written(self):
+        urls = ["https://www.youtube.com/watch?v=AbC123xyz", "https://youtu.be/AbC123xyz?si=Q",
+                "http://video.example/clip.mp4", "https://www.bilibili.com/video/BV1xx411c7mD/?p=2"]
+        for url in urls:
+            with self.subTest(url):
+                self.assertIs(sites.find_site(url), sites.GENERIC)
+        self.assertEqual(sites.extract_urls("\n".join(urls)), urls)
+
+    def test_the_query_of_another_site_is_part_of_its_url(self):
+        # On YouTube the query is the video: dropped as for X, two videos were one URL, and yt-dlp got no video id.
+        self.assertEqual(sites.extract_urls("https://www.youtube.com/watch?v=A https://www.youtube.com/watch?v=B"),
+                         ["https://www.youtube.com/watch?v=A", "https://www.youtube.com/watch?v=B"])
+        self.assertEqual(sites.normalize_url("HTTPS://WWW.YouTube.COM/watch?v=AbC#t=5"),
+                         "https://www.youtube.com/watch?v=AbC#t=5")
+        self.assertEqual(sites.normalize_url("https://Video.Example?v=AbC"), "https://video.example?v=AbC")
+        self.assertEqual(sites.normalize_url("https://Me@Video.Example/v/1/"), "https://Me@video.example/v/1/")
+
+    def test_pages_on_the_hosts_of_x_are_still_for_x_alone(self):
+        # yt-dlp has no extractor for them: as one of GENERIC they would fail as "Unsupported URL".
+        for url in ("https://pic.x.com/AbC123", "https://help.twitter.com/en", "https://x.com./u/status/1",
+                    "http://x.com/u/status/1", "https://x.com/someone"):
+            with self.subTest(url):
+                self.assertIsNone(sites.find_site(url))
+
+    def test_a_url_in_the_query_of_another_stays_part_of_it(self):
+        self.assertEqual(sites.extract_urls("https://a.example/r?u=https://b.example/v"),
+                         ["https://a.example/r?u=https://b.example/v"])
+        # Text before a URL is not a URL: these are still cut off, as before.
+        self.assertEqual(sites.extract_urls("url=https://x.com/a/status/1 [url=https://x.com/b/status/2]"),
+                         ["https://x.com/a/status/1", "https://x.com/b/status/2"])
+
+    def test_what_no_site_can_download_does_not_count(self):
+        for url in ("https://", "https:///v/1", "https://video.example/a\x00b", "https://video.example/a\x7fb",
+                    "https://youtu.be/AbC12\u2026", "ftp://video.example/clip.mp4"):
+            with self.subTest(url=url):
+                self.assertIsNone(sites.find_site(url))
 
 
 if __name__ == "__main__":

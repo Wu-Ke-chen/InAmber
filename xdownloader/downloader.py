@@ -1,6 +1,8 @@
 """Download logic: DownloaderCore (one URL, with retries) and DownloadThread (a whole batch)."""
+import hashlib
 import logging
 import os
+import re
 import subprocess
 import threading
 
@@ -8,7 +10,7 @@ from .config import Config
 from .cookies import BrowserCookieManager
 from .dependencies import EnvManager
 from .file_utils import folder_problem
-from .sites import Site, find_site
+from .sites import GENERIC, Site, find_site
 from .system import (
     CancelRequested, ProcessManager, QueueManager, ShutdownRequested,
     atomic_write_lines, merge_unique, read_lines,
@@ -22,6 +24,30 @@ NETWORK_ERRORS = (
 )
 # Consecutive network failures after which a batch stops instead of working through the whole queue.
 OFFLINE_STREAK_LIMIT = 3
+# yt-dlp's extractors that may name a video after the URL of the page or file it came from: the generic one, and those
+# that never take a URL of their own but read media off a page it fetched (_VALID_URL = False, as listed by yt-dlp
+# 2026.11.24). Some of the latter only pass a video on to its site's extractor, whose name the result then carries.
+PAGE_EXTRACTORS = (
+    "generic", "generic:quoted-html", "html5", "wordpress:playlist", "wordpress:mb.miniAudioPlayer",
+    "CamtasiaEmbed", "DetikEmbed", "ElementorEmbed", "PlyrEmbed", "SibnetEmbed", "Viously",
+)
+
+
+def _own_id_for_page_results(url: str) -> list[str]:
+    """yt-dlp arguments that give the results of PAGE_EXTRACTORS (a direct media link, a manifest, the videos of a page
+    yt-dlp has no extractor for) an id of their own.
+
+    Those take id and title from the file name in a URL, so ".../monday/video.mp4" and ".../friday/video.mp4" got one
+    file name, and the second was skipped as already downloaded: a success that downloaded nothing. The new id is the
+    old one cut to 40 bytes (a long one made the file name too long), a tag of the whole URL, and for a page with
+    several videos their number, which keeps apart those whose cut ids are alike. The result of any other extractor
+    does not match and keeps its id: a site yt-dlp has an extractor for gives every video an id of its own.
+    """
+    tag = hashlib.sha1(url.encode()).hexdigest()[:8]
+    extractors = "|".join(map(re.escape, PAGE_EXTRACTORS))
+    # --parse-metadata FROM:TO - the regex TO names the field it sets ("id") and sets nothing when it does not match.
+    return ["--parse-metadata",
+            f"%(extractor)s|%(id).40B_{tag}%(playlist_index&-{{}}|)s:^({extractors})\\|(?P<id>.+)$"]
 
 
 class DownloaderCore:
@@ -46,7 +72,7 @@ class DownloaderCore:
                     "(success rate may be low).", site.name
                 )
 
-    def _base_cmd(self, url: str, cookie_args: list[str]) -> list[str]:
+    def _base_cmd(self, url: str, cookie_args: list[str], site: Site | None = None) -> list[str]:
         cmd = [
             Config.YT_DLP_EXE,
             # Otherwise yt-dlp also reads a yt-dlp.conf from the -P folder, which may be shared with other people.
@@ -54,7 +80,7 @@ class DownloaderCore:
             # Its progress comes as updates separated by \r, which the log would show as one line each (hundreds per
             # failed attempt, pushing yt-dlp's error out of the log panel). Nothing here shows progress.
             "--no-progress",
-            "-f", Config.FORMAT,
+            "-f", site.ytdlp_format if site and site.ytdlp_format else Config.FORMAT,
             "-S", Config.FORMAT_SORT,
             # Fragments of a segmented (HLS) format, several at once. A plain file comes in one request: no
             # --http-chunk-size, whose range requests yt-dlp sends one after another (18% to 176% slower, measured).
@@ -67,9 +93,14 @@ class DownloaderCore:
             "--merge-output-format", Config.MERGE_FORMAT,
             "--remux-video", Config.MERGE_FORMAT,
             "--ffmpeg-location", os.path.dirname(Config.FFMPEG_EXE),   # project dir, or the system's (dependencies.py)
-            "--no-playlist",
-            "--", url,
         ])
+        # YouTube needs a JavaScript runtime, and yt-dlp does not look in the project folder for one. Not for X: its
+        # command line stays as it was, also with a yt-dlp too old to know the option.
+        if site is GENERIC and os.path.isfile(Config.DENO_EXE):
+            cmd.extend(["--js-runtimes", f"deno:{Config.DENO_EXE}"])
+        if site is GENERIC:             # X numbers its posts: its file names stay as they are
+            cmd.extend(_own_id_for_page_results(url))
+        cmd.extend(["--no-playlist", "--", url])
         return cmd
 
     def run(self, url: str) -> bool:
@@ -93,7 +124,7 @@ class DownloaderCore:
             try:
                 with cookies.cookie_args() as cookie_args:        # for Firefox: a copy that lives as long as this run
                     result = ProcessManager.run(
-                        self._base_cmd(url, cookie_args), check=True,
+                        self._base_cmd(url, cookie_args, site), check=True,
                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                     )
                 if result.stderr:
@@ -119,7 +150,9 @@ class DownloaderCore:
                 output = errors + (e.stdout or "")        # the log shows both
                 if output.strip():
                     for line in output.strip().splitlines():
-                        if line.strip():
+                        # "[MetadataParser]" lines are about the ids of _own_id_for_page_results (the program passes no
+                        # other such argument), e.g. "Could not interpret ..." for every other extractor's result.
+                        if line.strip() and not line.startswith("[MetadataParser]"):
                             self._logger.warning("  yt-dlp: %s", line.strip())
 
                 # Only for a guest: with the login cookies sent, X's answer means what it says (no video there).
@@ -194,7 +227,8 @@ class DownloadThread(threading.Thread):
                 except OSError:
                     pass
 
-            if not EnvManager(self._logger).check_all():
+            # Deno only for a batch with a URL of another site: yt-dlp never needs it for X.
+            if not EnvManager(self._logger).check_all(js_runtime=any(find_site(u) is GENERIC for u in urls)):
                 self._logger.error("Dependencies missing, download aborted.")
                 return
 
@@ -258,7 +292,7 @@ class DownloadThread(threading.Thread):
                 success_count, len(urls)
             )
             if failed_count:
-                self._logger.warning("Some URLs failed to download. Check download_failed.txt for details.")
+                self._logger.warning("Some URLs failed to download. Check failed_urls.txt for details.")
 
         except CancelRequested:
             # Not a shutdown: _finish() still runs and hands the unfinished URLs back to the list.
@@ -283,7 +317,7 @@ class DownloadThread(threading.Thread):
                 atomic_write_lines(Config.FAILED_FILE, failed + [url])
         except OSError as e:
             # The URL is not queued any more: the log is the only place left that names it.
-            self._logger.error("Cannot record the failed URL in download_failed.txt (%s): %s", e, url)
+            self._logger.error("Cannot record the failed URL in failed_urls.txt (%s): %s", e, url)
 
     def _finish(self, remaining: list[str], queue_mgr: QueueManager):
         # Hand unfinished URLs back to download_queue.txt (plus anything appended meanwhile)

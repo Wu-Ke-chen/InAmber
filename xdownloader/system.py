@@ -264,11 +264,13 @@ def read_lines(path: str) -> list[str]:
 
 def rename_old_data_files(logger: logging.Logger):
     """Moves the data files of earlier versions to their current names, so that an updated project keeps its queue and
-    its failed URLs: list.txt is Config.LIST_FILE now, failed_list.txt Config.FAILED_FILE. A file that is already there
-    under the current name is never replaced. Call only while holding the single-instance lock: an earlier version
-    uses the same lock file, so none is running then.
+    its failed URLs: list.txt is Config.LIST_FILE now; download_failed.txt, and failed_list.txt before that, are
+    Config.FAILED_FILE. A file that is already there under the current name is never replaced. Call only while holding
+    the single-instance lock: an earlier version uses the same lock file, so none is running then.
     """
-    for old_name, path in (("list.txt", Config.LIST_FILE), ("failed_list.txt", Config.FAILED_FILE)):
+    # download_failed.txt before failed_list.txt: should both be there, the list under the later name is the newer one.
+    for old_name, path in (("list.txt", Config.LIST_FILE), ("download_failed.txt", Config.FAILED_FILE),
+                           ("failed_list.txt", Config.FAILED_FILE)):
         old_path = os.path.join(os.path.dirname(path), old_name)
         remove_stale_temp_files(old_path)          # of a write an earlier version did not finish
         if not os.path.lexists(old_path):
@@ -300,6 +302,20 @@ def setup_logger() -> logging.Logger:
         style="{"
     )
 
+    # Earlier versions logged to downloader.log. It is taken over, with its rotated parts, before the handler below
+    # creates the new file, and reported after that, when there is a log to report into. This runs before the
+    # single-instance lock, which needs the logger: an earlier version still running goes on writing into the moved file.
+    old_log = os.path.join(os.path.dirname(Config.LOG_FILE), "downloader.log")
+    take_over = os.path.lexists(old_log) and not os.path.lexists(Config.LOG_FILE)
+    failure = None
+    if take_over:
+        try:
+            for part in ("", ".1", ".2"):
+                if os.path.lexists(old_log + part) and not os.path.lexists(Config.LOG_FILE + part):
+                    os.rename(old_log + part, Config.LOG_FILE + part)
+        except OSError as e:
+            failure = e
+
     # Rotate so the log file cannot grow without bound.
     fh = logging.handlers.RotatingFileHandler(
         Config.LOG_FILE, maxBytes=5 * 1024 * 1024, backupCount=2, encoding='utf-8'
@@ -307,6 +323,11 @@ def setup_logger() -> logging.Logger:
     fh.setLevel(logging.DEBUG)
     fh.setFormatter(fmt)
     logger.addHandler(fh)
+
+    if failure:
+        logger.error("Cannot rename %s to %s: %s", "downloader.log", os.path.basename(Config.LOG_FILE), failure)
+    elif take_over:
+        logger.info("Renamed %s to %s.", "downloader.log", os.path.basename(Config.LOG_FILE))
 
     return logger
 

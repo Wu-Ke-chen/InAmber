@@ -10,6 +10,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+import zipfile
 from unittest import mock
 
 from common import PROJECT, SANDBOX, Base, Config, EnvManager
@@ -164,6 +165,10 @@ class TestSystemsWithoutTheUsualGlibc(Base):
         """Replaces the network: every download delivers *program*, as a plain file or as the ffmpeg archive."""
         def fetch(url, dest, checksums=None):
             self.fetched.append(url)
+            if dest == Config.DENO_ARCHIVE:
+                with zipfile.ZipFile(dest, "w") as zf:
+                    zf.writestr("deno", program)
+                return
             if dest != Config.FFMPEG_ARCHIVE:
                 with open(dest, "w") as f:
                     f.write(program)
@@ -190,6 +195,11 @@ class TestSystemsWithoutTheUsualGlibc(Base):
         self.serve(NO_LOADER_HERE)
         self.assertTrue(EnvManager(self.log)._download_ffmpeg())
         self.assertEqual(self.version(Config.FFMPEG_EXE), f"version 1.2.3 of {Config.FFMPEG_EXE}.bin")
+
+    def test_deno_runs_through_the_bundled_loader(self):
+        self.serve(NO_LOADER_HERE)
+        self.assertTrue(EnvManager(self.log)._download_deno())
+        self.assertEqual(self.version(Config.DENO_EXE), f"version 1.2.3 of {Config.DENO_EXE}.bin")
 
     def test_the_stub_of_nixos_counts_as_not_runnable(self):
         self.serve(STUB_REFUSES)

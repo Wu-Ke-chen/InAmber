@@ -17,9 +17,9 @@ class Config:
     FFMPEG_EXE = os.path.join(BASE_PATH, "ffmpeg")
 
     LIST_FILE       = os.path.join(BASE_PATH, "download_queue.txt")
-    FAILED_FILE     = os.path.join(BASE_PATH, "download_failed.txt")
+    FAILED_FILE     = os.path.join(BASE_PATH, "failed_urls.txt")
     LOCK_FILE       = os.path.join(BASE_PATH, "downloader.lock")
-    LOG_FILE        = os.path.join(BASE_PATH, "downloader.log")
+    LOG_FILE        = os.path.join(BASE_PATH, "download.log")
     PROCESSING_FILE = os.path.join(BASE_PATH, ".processing.list")
     SETTINGS_FILE   = os.path.join(BASE_PATH, "settings.json")
 
@@ -35,7 +35,9 @@ class Config:
     TOOL_CHECK_TIMEOUT  = 60     # does a downloaded yt-dlp / ffmpeg start at all?
 
     # Download parameters
-    FORMAT               = "best[protocol^=http]/bestvideo+bestaudio/best"
+    # yt-dlp's own default: the best video and the best audio, merged (or the best single file). A site that needs
+    # another one names it in its Site.ytdlp_format, as X does (sites.py).
+    FORMAT               = "bv*+ba/b"
     FORMAT_SORT          = "res,proto:https"    # highest resolution first (no cap), then prefer https
     CONCURRENT_FRAGMENTS = 4
     # %(id)s keeps file names unique: tweets with an identical (truncated) title and
@@ -43,8 +45,9 @@ class Config:
     # `.:50` keeps the first 50 characters; `.NB` also caps the field at N *bytes*: CJK / emoji names take
     # 3-4 bytes per character and would otherwise exceed the 255-byte file name limit ("File name too long").
     # A missing uploader or title prints "[]", not "NA": to yt-dlp a slice of a missing field is an empty list, so no
-    # `|NA` default applies. X always sends both. Seven variants were measured against the real yt-dlp: the ones that
-    # print NA also rename files that are already downloaded (those would be fetched a second time), so it stays.
+    # `|NA` default applies. X always sends both; another site may not, and its file name then starts with "[]_". Seven
+    # variants were measured against the real yt-dlp: the ones that print NA also rename files that are already
+    # downloaded (those would be fetched a second time), so it stays.
     OUTPUT_TEMPLATE = "%(uploader.:50).60B_%(title.:50).100B_%(id)s.%(ext)s"
     MERGE_FORMAT    = "mp4"
     SUPPORTED_FORMATS: tuple[str, ...] = ("mp4", "mkv")
@@ -71,6 +74,9 @@ class Config:
         "edge",
         "vivaldi",
     )
+    # The browser whose cookies the sites without a login cookie of their own get (GENERIC in sites.py), chosen in
+    # Settings; "": none, they are downloaded as a guest. X always finds its login by itself.
+    OTHER_SITES_BROWSER = ""
 
     _ARCH = platform.machine().lower()
     # FFmpeg-Builds moved from github.com/BtbN to its own organisation in November 2026. The old address only redirects
@@ -87,6 +93,19 @@ class Config:
         FFMPEG_URL     = ""
 
     FFMPEG_ARCHIVE = os.path.join(BASE_PATH, "_ffmpeg_temp.tar.xz")
+
+    # Deno, the JavaScript runtime yt-dlp needs for YouTube since 2025.11 (without one it finds fewer formats there).
+    # Fetched for a batch with a URL of another site than X only, and optional: without it everything else works.
+    # Deno's team joined Cloudflare in October 2026 and keeps the runtime up for about a year: when yt-dlp recommends
+    # another one, these lines, EnvManager._download_deno() and --js-runtimes in DownloaderCore are what changes.
+    DENO_EXE     = os.path.join(BASE_PATH, "deno")
+    DENO_ARCHIVE = os.path.join(BASE_PATH, "_deno_temp.zip")
+    if _ARCH in ("x86_64", "amd64"):
+        DENO_URL = "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-unknown-linux-gnu.zip"
+    elif _ARCH in ("aarch64", "arm64"):
+        DENO_URL = "https://github.com/denoland/deno/releases/latest/download/deno-aarch64-unknown-linux-gnu.zip"
+    else:
+        DENO_URL = ""
 
     @classmethod
     def resolve_path(cls, raw: str) -> str:
@@ -131,6 +150,9 @@ class Config:
                 lang = data.get("language")
                 if isinstance(lang, str) and lang in cls.SUPPORTED_LANGUAGES:
                     cls.LANGUAGE = lang
+                browser = data.get("other_sites_browser")
+                if isinstance(browser, str) and (browser == "" or browser in cls.SUPPORTED_BROWSERS):
+                    cls.OTHER_SITES_BROWSER = browser
         except (OSError, ValueError, RecursionError):
             # A file that cannot be read or used leaves the settings as they are; the next save replaces it. ValueError
             # covers invalid JSON or UTF-8, a number of thousands of digits and a name expanduser() cannot look up;
@@ -147,6 +169,7 @@ class Config:
             "max_retries": cls.MAX_RETRIES,
             "merge_format": cls.MERGE_FORMAT,
             "language": cls.LANGUAGE,
+            "other_sites_browser": cls.OTHER_SITES_BROWSER,
         }
         try:
             atomic_write_text(cls.SETTINGS_FILE, json.dumps(data, indent=2, ensure_ascii=False), mode=0o600)

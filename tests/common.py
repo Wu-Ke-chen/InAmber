@@ -95,18 +95,22 @@ def point_config_to(base):
     Config.YT_DLP_EXE = os.path.join(base, "yt-dlp")
     Config.FFMPEG_EXE = os.path.join(base, "ffmpeg")
     Config.LIST_FILE = os.path.join(base, "download_queue.txt")
-    Config.FAILED_FILE = os.path.join(base, "download_failed.txt")
+    Config.FAILED_FILE = os.path.join(base, "failed_urls.txt")
     Config.LOCK_FILE = os.path.join(base, "downloader.lock")
-    Config.LOG_FILE = os.path.join(base, "downloader.log")
+    Config.LOG_FILE = os.path.join(base, "download.log")
     Config.PROCESSING_FILE = os.path.join(base, ".processing.list")
     Config.SETTINGS_FILE = os.path.join(base, "settings.json")
     Config.FFMPEG_ARCHIVE = os.path.join(base, "_ffmpeg_temp.tar.xz")
+    Config.DENO_EXE = os.path.join(base, "deno")
+    Config.DENO_ARCHIVE = os.path.join(base, "_deno_temp.zip")
     Config.YT_DLP_URL = "http://127.0.0.1:9/yt-dlp"        # unreachable -> fast failure
     Config.FFMPEG_URL = "http://127.0.0.1:9/ffmpeg.tar.xz"
+    Config.DENO_URL = "http://127.0.0.1:9/deno.zip"
     Config.HTTP_TIMEOUT = 3
     Config.MAX_RETRIES = 3
     Config.MERGE_FORMAT = "mp4"
     Config.LANGUAGE = "en"
+    Config.OTHER_SITES_BROWSER = ""
 
 
 def cookies_path():

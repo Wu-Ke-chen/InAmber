@@ -232,6 +232,24 @@ class TestSettingsPageRejectsUnusableFolders(Base):
         self.assertEqual(len(self.shown), 1)                  # the user is told, not left wondering
         self.assertIn("browse-", self.shown[0])
 
+    def test_a_new_folder_whose_name_is_refused_is_not_created(self):
+        # The field of Tk's folder chooser (a ttk entry) has the defect of the Entry the folder field used to be: a name
+        # edited next to an emoji there can come back with half a character. Such a folder was created, then refused,
+        # and stayed behind, empty. So did a new name with a space at its end.
+        half_char = os.path.join(self.base, os.fsdecode(b"half-\xf0\x9f"))
+        for how, path in (("Browse", half_char), ("typed", half_char), ("Browse", os.path.join(self.base, "new "))):
+            with self.subTest(how=how, path=path):
+                self.shown.clear()
+                before = Config.DOWNLOAD_DIR
+                if how == "Browse":
+                    with mock.patch.object(self.gui.filedialog, "askdirectory", return_value=path):
+                        self.dialog._on_browse()
+                else:
+                    self.dialog._apply_dir(path)
+                self.assertEqual(Config.DOWNLOAD_DIR, before)
+                self.assertEqual(len(self.shown), 1)
+                self.assertFalse(os.path.lexists(path))
+
     def test_the_tk_folder_chooser_opens_and_can_be_closed(self):
         # Not mocked: the chooser is a Tcl script of the bundled Tk (choosedir.tcl, tkfbox.tcl). A runtime rebuilt without
         # them would make Browse raise, and nothing else would notice. Tcl makes the window, so ask Tcl for it.
@@ -243,6 +261,39 @@ class TestSettingsPageRejectsUnusableFolders(Base):
         before = Config.DOWNLOAD_DIR
         self.dialog._on_browse()
         self.assertEqual(Config.DOWNLOAD_DIR, before)
+        self.assertEqual(self.shown, [])
+
+    def test_nothing_can_be_typed_into_the_field_of_the_tk_folder_chooser(self):
+        # That field is a ttk entry, with the defect the folder field had: in a stress test, editing it next to an emoji
+        # crashed the program. The chooser itself still writes the folder that is open into it, and OK returns that.
+        tk_ = self.dialog.tk
+        target = os.path.join(self.base, "opened 😀")
+        os.makedirs(target)
+        seen = {}
+
+        def data(key):
+            return tk_.globalgetvar(f"::tk::dialog::file::__tk_choosedir({key})")
+
+        def ok():                           # the first OK opens a folder written in the field, the second returns it
+            if tk_.call("winfo", "exists", data("okBtn")):
+                tk_.call(data("okBtn"), "invoke")
+                self.dialog.after(200, ok)
+
+        def drive():
+            entry = data("ent")
+            seen["at open"] = tk_.call(entry, "get")
+            tk_.call("focus", "-force", entry)
+            for key in ("End", "BackSpace", "a", "Control-v", "Home", "Delete"):
+                tk_.call("event", "generate", entry, f"<{key}>")
+            self.dialog.update()
+            seen["after typing"] = tk_.call(entry, "get")
+            tk_.call(entry, "delete", 0, "end")                     # what the chooser does when a folder is opened
+            tk_.call(entry, "insert", 0, target)
+            ok()
+        self.dialog.after(300, drive)
+        self.dialog._on_browse()
+        self.assertEqual(seen["after typing"], seen["at open"])
+        self.assertEqual(Config.DOWNLOAD_DIR, target)
         self.assertEqual(self.shown, [])
 
     def test_losing_focus_does_not_create_a_folder(self):
@@ -308,6 +359,18 @@ class TestSettingsPageRejectsUnusableFolders(Base):
         self.assertEqual(len(self.shown), 1)
         popen.assert_not_called()
 
+    def test_a_list_of_urls_pasted_into_the_field_is_refused_with_a_message(self):
+        # Pasted there instead of into the queue box, 300 URLs made a path of more than a thousand folders: os.makedirs()
+        # went past Python's recursion limit, and the RecursionError stopped Enter, closing the page and closing the app.
+        before = Config.DOWNLOAD_DIR
+        self.dialog._dir_entry.delete(0, "end")
+        self.dialog._dir_entry.insert(0, "\n".join(f"https://x.com/u/status/{i}" for i in range(300)))
+        self.dialog._on_save()
+        self.assertEqual(Config.DOWNLOAD_DIR, before)
+        self.assertEqual(len(self.shown), 1)
+        self.dialog._on_close()
+        self.assertFalse(self.dialog.winfo_exists())
+
     def test_spaces_around_a_typed_path_are_trimmed(self):
         # The usual copy & paste accident. (A path that arrives untrimmed, e.g. from a hand-edited
         # settings.json, is refused by folder_problem(): yt-dlp would strip it and write elsewhere.)
@@ -316,6 +379,94 @@ class TestSettingsPageRejectsUnusableFolders(Base):
         self.assertEqual(Config.DOWNLOAD_DIR, target)
         self.assertTrue(os.path.isdir(target))
         self.assertEqual(self.shown, [])
+
+
+@unittest.skipUnless(HAS_DISPLAY, "needs a display")
+class TestEditingTheFolderField(Base):
+    """The folder field edited with the keyboard. The keys go where the keyboard sends them: to the widget with the
+    focus."""
+
+    def setUp(self):
+        super().setUp()
+        from xdownloader import gui
+        self.install_fake_tools()
+        patcher = mock.patch.object(gui, "CustomMessageBox")             # a message must fail the test, not wait
+        self.message_box = patcher.start()
+        self.addCleanup(patcher.stop)
+        self.app = gui.App()
+        self.addCleanup(close_app, self.app)
+        self.app._on_settings()
+        self.field = self.app._settings_window._dir_entry
+        # Closing applies what is typed: a test that stopped half way must not leave an impossible path there.
+        self.addCleanup(self.app._settings_window._restore_dir_entry)
+
+    def edit(self, path, *keys):
+        """Puts *path* in the folder field, presses End and then *keys*; returns what the field holds."""
+        self.field.delete(0, "end")
+        self.field.insert(0, path)
+        self.field.focus_force()
+        self.app.update()
+        for key in ("End", *keys):
+            self.app.focus_get().event_generate(f"<{key}>")
+        self.app.update()
+        return self.field.get()
+
+    def copy(self, text):
+        self.app.clipboard_clear()
+        self.app.clipboard_append(text)
+
+    # Tk 8.6's Entry counted a character outside the BMP (😀, 𠮷) as two and split it when it was edited: one Backspace
+    # behind one left garbage in the field, Enter created a folder of that name, and the memory it corrupted crashed the
+    # whole program a moment later.
+    def test_backspace_and_delete_take_a_whole_emoji_or_rare_character(self):
+        for char in ("😀", "𠮷"):
+            with self.subTest(char=char):
+                self.assertEqual(self.edit(f"/v/video{char}", "BackSpace"), "/v/video")
+                self.assertEqual(self.edit(f"/v/video{char}x", "Left", "Left", "Delete"), "/v/videox")
+
+    def test_enter_after_editing_creates_the_folder_that_is_shown(self):
+        before = set(os.listdir(self.base))
+        self.edit(os.path.join(self.base, "clips 😀🎬"), "BackSpace", "Return")
+        self.assertEqual(Config.DOWNLOAD_DIR, os.path.join(self.base, "clips 😀"))
+        self.assertEqual(set(os.listdir(self.base)) - before - {"settings.json"}, {"clips 😀"})
+        self.assertEqual(self.field.get(), Config.DOWNLOAD_DIR)                      # Enter typed no line break
+        self.message_box.assert_not_called()
+
+    def test_no_editing_leaves_half_a_character(self):
+        import random
+        rng = random.Random(7)
+        keys = ("BackSpace", "Delete", "Left", "Right", "Home", "End", "Shift-Left", "a")
+        for path in ("/x/😀😀 clips 🎬", "/影片/𠮷野家😀"):
+            for _ in range(30):
+                self.edit(path, *rng.choices(keys, k=12)).encode("utf-8")        # half a character cannot be encoded
+
+    # Tk on X11 pastes next to the selected text, not over it, and Ctrl+A only goes to the start: selecting the path
+    # and pasting another gave both, glued together, and Enter created that folder.
+    def test_ctrl_a_then_ctrl_v_replaces_the_path(self):
+        self.copy(os.path.join(self.base, "pasted"))
+        self.assertEqual(self.edit("/the/old/path", "Control-a", "Control-v"), os.path.join(self.base, "pasted"))
+
+    def test_a_pasted_path_stays_on_one_line(self):
+        # Copied from a terminal, a path ends in a line break: the one-line field then showed an empty second line.
+        self.copy(os.path.join(self.base, "from a terminal") + "\n")
+        self.assertEqual(self.edit("", "Control-v"), os.path.join(self.base, "from a terminal"))
+
+    def test_a_field_that_is_gone_leaves_no_timer_behind(self):
+        # A CustomTkinter text box reschedules a check with after() for as long as it lives. The field's went on after
+        # the field was destroyed (another tab, closing the window) and then called whatever command had taken its name
+        # (tkinter names commands after object ids, which Python reuses): in a stress test, a lambda of the next window.
+        def timers():
+            return len(self.app.tk.splitlist(self.app.tk.call("after", "info")))
+        dialog = self.app._settings_window
+        dialog._show_tab("Advanced")
+        without_field = timers()
+        dialog._show_tab("General")
+        self.assertEqual(timers(), without_field + 1)                       # the field's own check
+        dialog._show_tab("About")
+        self.assertEqual(timers(), without_field)
+        dialog._show_tab("General")
+        dialog._on_close()
+        self.assertEqual(timers(), without_field)
 
 
 class TestTemporarilyMissingDownloadFolder(Base):

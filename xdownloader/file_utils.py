@@ -59,6 +59,17 @@ def remove_stale_temp_files(path: str, max_age: float = 60.0):
         pass
 
 
+def folder_name_problem(path: str) -> tuple[str, str] | None:
+    """The "name" part of folder_problem(): it needs no folder, so a name that will be refused is never created."""
+    try:
+        path.encode("utf-8")
+    except UnicodeEncodeError:
+        return "name", "not valid UTF-8"
+    if os.path.expandvars(path) != path or path != path.strip():
+        return "name", "contains $VARIABLE text or surrounding spaces"
+    return None
+
+
 def folder_problem(path: str) -> tuple[str, str] | None:
     """Why *path* cannot be the download folder, as (code, detail); None if it is usable.
 
@@ -67,12 +78,9 @@ def folder_problem(path: str) -> tuple[str, str] | None:
     code "write": nothing can be created in it. os.access() lies on network and ACL file systems, so a
                   real file is created and removed.
     """
-    try:
-        path.encode("utf-8")
-    except UnicodeEncodeError:
-        return "name", "not valid UTF-8"
-    if os.path.expandvars(path) != path or path != path.strip():
-        return "name", "contains $VARIABLE text or surrounding spaces"
+    problem = folder_name_problem(path)
+    if problem:
+        return problem
     probe = os.path.join(path, f".xdl-write-test-{uuid.uuid4().hex}")
     try:
         os.close(os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))

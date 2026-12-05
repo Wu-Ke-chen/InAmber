@@ -76,7 +76,8 @@ class TestScanner(unittest.TestCase):
         "private key": ("k.txt", "-----BEGIN " + "OPENSSH PRIVATE KEY-----"),
     }
     NAMES = ("x.com_cookies.txt", "sub/Cookies.sqlite", "cookies.json", "settings.json", "logs/downloader.log",
-             "download_queue.txt", "download_failed.txt", "list.txt", "failed_list.txt", "video.mp4",
+             "download_queue.txt", "failed_urls.txt", "logs/download.log", "download_failed.txt", "list.txt",
+             "failed_list.txt", "video.mp4",
              "video.mkv.part")
     ORDINARY = {
         "this project's own test fixtures": ("tests/t.py", '("auth_token", "AAA", ".x.com"), ("ct0", "BBB", ".x.com"),',

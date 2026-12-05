@@ -1,10 +1,13 @@
 """Supported sites and URL helpers.
 
-To support another site, append one `Site(...)` to SITES - URL filtering, normalisation,
-login-cookie detection and error handling are all driven by these fields.
+Every http(s) URL can be downloaded: yt-dlp knows the site or answers "Unsupported URL", which is not retried. A site
+that needs more than that (its URLs normalised, its login found in the browsers, its own errors or format) gets a
+`Site(...)` appended to SITES - URL filtering, normalisation, login-cookie detection and error handling are all driven
+by its fields. Every other URL is downloaded as one of GENERIC.
 """
 import re
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 # Splits glued pastes such as "https://a/1https://b/2" before every scheme (in any case, like Site.matches).
 _URL_START_RE = re.compile(r"(?=https?://)", re.IGNORECASE)
@@ -13,6 +16,18 @@ _INVISIBLE = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff"))
 # Punctuation of the text around a URL: "(https://t.co/x),", "see https://t.co/x.", "「https://x.com/u/status/1」<...".
 # Not "…": it marks a URL cut short in display text, and without it that would be another, shorter one.
 _TRAILING_PUNCTUATION = ".,;:!?'\"()[]{}<>，。、；：！？（）「」『』【】《》〈〉“”‘’"
+# In no URL anyone can download: control characters (subprocess refuses a NUL in an argument) and "…", which display
+# text puts where it cut a link short.
+_NOT_IN_A_URL = re.compile(r"[\x00-\x1f\x7f\u2026]")
+
+
+def _hostname(url: str) -> str:
+    """The host of *url* in lowercase, without port and trailing dot; "" if it has none or cannot be parsed."""
+    try:
+        host = urlsplit(url).hostname or ""
+    except ValueError:                  # an unbalanced "[" in the host part
+        return ""
+    return host.rstrip(".")             # "x.com." is x.com
 
 
 @dataclass(frozen=True)
@@ -30,18 +45,35 @@ class Site:
     non_retryable: tuple[str, ...] = ()    # yt-dlp messages that retrying cannot fix
     login_error: str = ""                  # yt-dlp message that means "not logged in"
     login_hint: str = ""                   # actionable remediation advice displayed to the user
+    ytdlp_format: str | None = None        # yt-dlp's -f for this site; None: Config.FORMAT
 
     def matches(self, url: str) -> bool:
         """True if this site can download *url*."""
         # A scheme or host in capitals is the same URL (typed, or capitalised by a phone); url_prefixes are lowercase.
         if not url.lower().startswith(self.url_prefixes):
             return False
-        return self.canonical_url is None or self.canonical_url.match(url) is not None
+        if self.canonical_url is not None:
+            return self.canonical_url.match(url) is not None
+        # Nothing tells which of its URLs such a site can download: any with a host, but none with a character that no
+        # downloadable URL has. (Not checked with a canonical_url, which decides by itself: X's is not changed.)
+        return bool(_hostname(url)) and not _NOT_IN_A_URL.search(url)
+
+    def claims(self, url: str) -> bool:
+        """True if *url* is on a host of url_prefixes or a subdomain of one (x.com, pic.x.com, t.co): a page there that
+        this site cannot download (a profile) does not count, instead of being downloaded as one of GENERIC."""
+        host = _hostname(url)
+        return bool(host) and any(host == h or host.endswith("." + h) for h in self._hosts())
+
+    def _hosts(self) -> set[str]:
+        return {_hostname(prefix) for prefix in self.url_prefixes} - {""}
 
     def normalize(self, url: str) -> str:
-        """Drops query/fragment/trailing slash and everything after the canonical URL; scheme and host in lowercase."""
-        cleaned = url.strip().split('?')[0].split('#')[0].rstrip('/')
+        """The form of *url* that is downloaded and de-duplicated on: scheme and host in lowercase. With a canonical_url
+        also without query, fragment and trailing slash, and cut after the canonical URL. Without one nothing else
+        changes: on other sites the query can be the video itself (YouTube's watch?v=)."""
+        cleaned = url.strip()
         if self.canonical_url:
+            cleaned = cleaned.split('?')[0].split('#')[0].rstrip('/')
             m = self.canonical_url.match(cleaned)
             if m:
                 # Match only what follows the status id. A substring search on the whole URL
@@ -49,8 +81,11 @@ class Site:
                 cleaned = m.group(1)
         scheme, sep, rest = cleaned.partition("://")
         if sep:                     # the path keeps its case: a t.co code is case-sensitive
-            host, slash, path = rest.partition("/")
-            cleaned = f"{scheme.lower()}://{host.lower()}{slash}{path}"
+            # The host ends at the path, the query or the fragment ("https://a.example?v=AbC" keeps its "AbC"); a
+            # user name before an "@" keeps its case.
+            authority = re.match(r"[^/?#]*", rest).group()
+            userinfo, at, host = authority.rpartition("@")
+            cleaned = f"{scheme.lower()}://{userinfo}{at}{host.lower()}{rest[len(authority):]}"
         return cleaned
 
 
@@ -90,14 +125,47 @@ X = Site(
     ),
     login_error="No video could be found",
     login_hint="Please log into x.com in your browser, then restart the downloader.",
+    # X serves every resolution as one progressive mp4 over https: taken first, it needs no merge and no HLS. Elsewhere
+    # such a file is often only a small one (YouTube's is format 18, 360p), so the other sites get Config.FORMAT.
+    ytdlp_format="best[protocol^=http]/bestvideo+bestaudio/best",
 )
 
 SITES: list[Site] = [X]
 
+# Every other http(s) URL: yt-dlp knows the site, or says "Unsupported URL", which is not retried (Config). Not in
+# SITES, so that a Site appended there still comes first. Nothing tells whether a browser is logged into an arbitrary
+# site (no login_cookie): its URLs get the cookies of the browser chosen in Settings (Config.OTHER_SITES_BROWSER), or
+# none.
+GENERIC = Site(
+    name="this site",                      # as in "not logged into this site"
+    url_prefixes=("https://", "http://"),
+    cookie_domains=(),
+    login_cookie="",
+    required_cookies=(),
+    # Any page: the probe only checks that yt-dlp reads the chosen browser's cookies, which it does before its first
+    # request. .invalid never resolves (RFC 2606): nothing is sent anywhere, and no cookie is for that domain.
+    probe_url="https://example.invalid/",
+    cookies_name="",                       # none: BrowserCookieManager never looks for a cookies file of such a site
+    # As yt-dlp writes them for every site (yt_dlp/extractor/common.py, YoutubeDL.py), not as one site words them.
+    non_retryable=(
+        "for how to manually pass cookies",    # the end of each "log in" message, YouTube's "Sign in to confirm" too
+        "This video is DRM protected",
+        "You might want to use a VPN or a proxy server",   # added to every geo restriction error
+    ),
+    login_error="for how to manually pass cookies",
+    login_hint="Log into the site in your browser, then choose that browser under Settings → Advanced.",
+)
+
 
 def find_site(url: str) -> Site | None:
+    """The site that downloads *url*: the first entry of SITES that can. None for a page on the hosts of an entry that
+    none of them can download (X's profile pages: yt-dlp cannot either), and for what is not a URL; GENERIC for the
+    rest."""
     url = url.strip()
-    return next((s for s in SITES if s.matches(url)), None)
+    site = next((s for s in SITES if s.matches(url)), None)
+    if site or any(s.claims(url) for s in SITES):
+        return site
+    return GENERIC if GENERIC.matches(url) else None
 
 
 def normalize_url(url: str) -> str:
@@ -105,23 +173,41 @@ def normalize_url(url: str) -> str:
     return find_site(url).normalize(url)
 
 
+def _split_glued(token: str) -> list[str]:
+    """*token* cut before every "http(s)://", except where the URL before it ends in "=": "?u=https://b.example/v" is
+    the value of a query parameter, part of that URL. (Text before a URL is not one: "url=https://..." is still cut.)"""
+    parts: list[str] = []
+    for piece in _URL_START_RE.split(token):
+        if parts and parts[-1].endswith("=") and parts[-1].lower().startswith(("http://", "https://")):
+            parts[-1] += piece
+        else:
+            parts.append(piece)
+    return parts
+
+
 def extract_urls(text: str) -> list[str]:
     """Returns the supported URLs found in *text*, de-duplicated by normalized form.
 
+    - A line starting with "#" is a note, as in yt-dlp's batch files: nothing on it counts. Lines are split where the
+      queue box splits them (str.splitlines()), which keeps the lines without a URL through a batch.
     - Tokens are split on whitespace, so notes after a URL are not passed to yt-dlp.
-    - URLs pasted back-to-back without a separator are split apart.
+    - URLs pasted back-to-back without a separator are split apart; a URL in the query of another stays in it.
     - Punctuation of the text around a URL, and invisible characters copied from a web page, are not part of it.
-    - ".../status/1", ".../status/1/video/1" and ".../status/1?s=20" count as one URL.
+    - ".../status/1", ".../status/1/video/1" and ".../status/1?s=20" count as one URL (an X post); on other sites the
+      query is part of the URL (".../watch?v=A" and ".../watch?v=B" are two).
     """
     urls: list[str] = []
     seen: set[str] = set()
-    for token in text.translate(_INVISIBLE).split():
-        for part in _URL_START_RE.split(token):
-            part = part.rstrip(_TRAILING_PUNCTUATION)
-            site = find_site(part)      # once: normalize_url() looks it up again, and this runs on every key press
-            if site:
-                key = site.normalize(part)
-                if key not in seen:
-                    seen.add(key)
-                    urls.append(part)
+    for line in text.translate(_INVISIBLE).splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        for token in line.split():
+            for part in _split_glued(token):
+                part = part.rstrip(_TRAILING_PUNCTUATION)
+                site = find_site(part)  # once: normalize_url() looks it up again, and this runs on every key press
+                if site:
+                    key = site.normalize(part)
+                    if key not in seen:
+                        seen.add(key)
+                        urls.append(part)
     return urls

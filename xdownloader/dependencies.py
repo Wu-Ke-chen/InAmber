@@ -1,4 +1,4 @@
-"""Dependency checker: makes sure yt-dlp and ffmpeg exist, and updates yt-dlp."""
+"""Dependency checker: makes sure yt-dlp and ffmpeg exist (and Deno, where it is wanted), and updates yt-dlp."""
 import glob
 import hashlib
 import logging
@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import urllib.request
+import zipfile
 
 from .config import Config
 from .file_utils import atomic_write_text
@@ -34,9 +35,17 @@ class EnvManager:
     def __init__(self, logger: logging.Logger):
         self._logger = logger
 
-    def check_all(self) -> bool:
+    def check_all(self, js_runtime: bool = False) -> bool:
+        """True if yt-dlp and ffmpeg are there. *js_runtime*: also try to get Deno, for YouTube; its failure does not count."""
         yt_dlp_ok = self._ensure(Config.YT_DLP_EXE, "yt-dlp", self._download_yt_dlp)
         ffmpeg_ok = self._ensure(Config.FFMPEG_EXE, "ffmpeg", self._download_ffmpeg)
+        if js_runtime and yt_dlp_ok and ffmpeg_ok:
+            if Config.DENO_URL or os.path.isfile(Config.DENO_EXE):
+                self._ensure(Config.DENO_EXE, "deno", self._download_deno)
+            else:                   # said once, not "Missing or corrupted deno" with every batch
+                self._logger.warning(
+                    "⚠️ No Deno build for this architecture (%s): YouTube may offer fewer formats.", platform.machine()
+                )
         return yt_dlp_ok and ffmpeg_ok
 
     def _ensure(self, path: str, name: str, downloader) -> bool:
@@ -206,6 +215,32 @@ class EnvManager:
             return False
         finally:
             for leftover in (tmp_exe, Config.FFMPEG_ARCHIVE):
+                try:
+                    os.remove(leftover)
+                except OSError:
+                    pass
+
+    def _download_deno(self) -> bool:
+        tmp_exe = Config.DENO_EXE + ".tmp"
+        try:
+            # Each Deno download has its own SHA-256 list next to it: <name>.sha256sum.
+            self._fetch(Config.DENO_URL, Config.DENO_ARCHIVE, Config.DENO_URL.rsplit("/", 1)[1] + ".sha256sum")
+            with zipfile.ZipFile(Config.DENO_ARCHIVE) as zf, zf.open("deno") as src, open(tmp_exe, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+            if os.path.getsize(tmp_exe) <= 1024:
+                raise OSError("extracted deno binary is too small")
+            os.chmod(tmp_exe, 0o755)                # zipfile does not restore the mode bits
+            self._install(tmp_exe, Config.DENO_EXE, "--version")
+            self._logger.info("✅ Deno download complete")
+            return True
+        except ShutdownRequested:
+            raise                               # Stop or closing: not a failure, and nothing was installed
+        except Exception as e:
+            # Not needed by any download to run: a warning, without the traceback of a failure.
+            self._logger.warning("⚠️ Deno download failed (%s): YouTube may offer fewer formats.", e)
+            return False
+        finally:
+            for leftover in (tmp_exe, Config.DENO_ARCHIVE):
                 try:
                     os.remove(leftover)
                 except OSError:

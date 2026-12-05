@@ -317,6 +317,13 @@ class BrowserCookieManager:
 
     def ensure_cookies(self) -> bool:
         """Resolves the cookie source once; every download then uses the same, verified source."""
+        if not self.site.login_cookie:
+            # Nothing tells whether a browser is logged into such a site (GENERIC in sites.py), so no browser is looked
+            # for: the user picks one in Settings, or none. _check_cookies_file() must not run either: with no
+            # cookies_name, cookies_file is the project folder itself, which it would chmod 0600. Nor is
+            # _detected_browser set, or cookie_args() would copy Firefox's cookies of no domain at all for every run.
+            self._cookie_args = self._chosen_browser_args()
+            return True
         browser = self.detect_browser()
 
         if browser:
@@ -355,6 +362,24 @@ class BrowserCookieManager:
         )
         self._cookie_args = []
         return False
+
+    def _chosen_browser_args(self) -> list[str]:
+        """The yt-dlp arguments for the browser chosen in Settings for the sites without a login cookie: [] (a guest)
+        when none is chosen or yt-dlp cannot read any of its cookies."""
+        browser = Config.OTHER_SITES_BROWSER
+        if not browser:
+            return []
+        # The profile used last, so that a Flatpak or Snap one is found too; without one yt-dlp looks by itself.
+        dbs = self._cookie_dbs(browser)
+        spec = self._browser_spec(browser, self._profile_dir(browser, dbs[0]) if dbs else None)
+        if self._test_browser_cookies(spec):
+            self._logger.info("✅ Browser cookies available (%s), will be used automatically", browser)
+            return ["--cookies-from-browser", spec]
+        self._logger.warning(
+            "⚠️ Could not read any cookies from %s (Settings → Advanced): other sites are downloaded as a guest.",
+            browser
+        )
+        return []
 
     def _test_browser_cookies(self, spec: str) -> bool:
         try:

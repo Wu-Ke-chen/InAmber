@@ -218,8 +218,8 @@ class TestFiles(Base):
 
 
 class TestOldDataFileNames(Base):
-    """list.txt and failed_list.txt are download_queue.txt and download_failed.txt now. An updated project must keep its
-    queue and its failed URLs, and a file under a current name must never be overwritten."""
+    """list.txt is download_queue.txt now, and failed_list.txt, later download_failed.txt, is failed_urls.txt. An updated
+    project must keep its queue and its failed URLs, and a file under a current name must never be overwritten."""
 
     def setUp(self):
         super().setUp()
@@ -233,10 +233,21 @@ class TestOldDataFileNames(Base):
             rename_old_data_files(self.log)
         self.assertEqual(read_lines(os.path.join(self.base, "download_queue.txt")),
                          ["https://x.com/a/status/1", "# a note"])
-        self.assertEqual(read_lines(os.path.join(self.base, "download_failed.txt")), ["https://x.com/b/status/2"])
+        self.assertEqual(read_lines(os.path.join(self.base, "failed_urls.txt")), ["https://x.com/b/status/2"])
         self.assertFalse(os.path.exists(self.old_queue) or os.path.exists(self.old_failed))
         self.assertEqual([r.getMessage() for r in logs.records],
-                         ["Renamed list.txt to download_queue.txt.", "Renamed failed_list.txt to download_failed.txt."])
+                         ["Renamed list.txt to download_queue.txt.", "Renamed failed_list.txt to failed_urls.txt."])
+
+    def test_the_failed_list_of_the_last_version_moves_and_wins_over_the_older_one(self):
+        last = os.path.join(self.base, "download_failed.txt")
+        atomic_write_lines(last, ["https://x.com/newer/status/1"])
+        atomic_write_lines(self.old_failed, ["https://x.com/older/status/2"])
+        with self.assertLogs(self.log, "INFO") as logs:
+            rename_old_data_files(self.log)
+        self.assertEqual(read_lines(os.path.join(self.base, "failed_urls.txt")), ["https://x.com/newer/status/1"])
+        self.assertEqual(read_lines(self.old_failed), ["https://x.com/older/status/2"])
+        self.assertFalse(os.path.exists(last))
+        self.assertIn("failed_list.txt is no longer used (this version uses failed_urls.txt)", logs.output[-1])
 
     def test_a_file_under_the_new_name_is_never_replaced(self):
         atomic_write_lines(self.old_queue, ["https://x.com/old/status/1"])
@@ -277,6 +288,62 @@ class TestOldDataFileNames(Base):
         os.utime(leftover, (old, old))
         rename_old_data_files(self.log)
         self.assertFalse(os.path.exists(leftover))
+
+
+class TestOldLogName(Base):
+    """downloader.log is download.log now. setup_logger() has to take it over, with its rotated parts, before it opens
+    the new file: from then on there is a file under the new name, and that is never replaced."""
+
+    def setUp(self):
+        super().setUp()
+        logger = logging.getLogger("XDownloader")
+        saved = list(logger.handlers)
+        for handler in saved:                       # setup_logger() leaves a logger that already has handlers alone
+            logger.removeHandler(handler)
+
+        def restore():
+            for handler in list(logger.handlers):
+                logger.removeHandler(handler)
+                handler.close()
+            for handler in saved:
+                logger.addHandler(handler)
+        self.addCleanup(restore)
+        self.old = os.path.join(self.base, "downloader.log")
+
+    @staticmethod
+    def write(path, text):
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    @staticmethod
+    def text(path):
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def test_the_old_log_and_its_rotated_parts_move_to_the_new_name(self):
+        for part in ("", ".1", ".2"):
+            self.write(self.old + part, f"old{part}\n")
+        setup_logger()
+        log = self.text(Config.LOG_FILE)
+        self.assertTrue(log.startswith("old\n"), log)
+        self.assertIn("Renamed downloader.log to download.log.", log)
+        for part in (".1", ".2"):
+            self.assertEqual(self.text(Config.LOG_FILE + part), f"old{part}\n")
+        self.assertEqual([part for part in ("", ".1", ".2") if os.path.exists(self.old + part)], [])
+
+    def test_a_log_under_the_new_name_is_never_replaced(self):
+        self.write(self.old, "old\n")
+        self.write(Config.LOG_FILE, "new\n")
+        setup_logger()
+        self.assertEqual(self.text(self.old), "old\n")
+        self.assertEqual(self.text(Config.LOG_FILE), "new\n")
+
+    def test_a_rename_that_fails_is_logged_and_keeps_the_old_log(self):
+        self.write(self.old, "old\n")
+        with mock.patch("os.rename", side_effect=PermissionError(13, "Permission denied")):
+            setup_logger()
+        self.assertEqual(self.text(self.old), "old\n")
+        self.assertIn("Cannot rename downloader.log to download.log", self.text(Config.LOG_FILE))
 
 
 class TestProcessManager(Base):
@@ -400,7 +467,7 @@ class TestUnusableLockFile(Base):
 class TestUnusableLogFile(Base):
     """A log file that cannot be opened (left behind by one run with sudo, together with the lock file) raised
     PermissionError out of App(), before the lock was even tried: no window, no dialog, only a traceback in
-    gui_startup.log. Like an unusable lock file it is now explained in a dialog."""
+    startup_error.log. Like an unusable lock file it is now explained in a dialog."""
 
     def test_the_app_explains_it(self):
         from xdownloader import gui

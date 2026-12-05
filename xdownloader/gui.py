@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import tkinter as tk
+import weakref
 from tkinter import filedialog
 from typing import ClassVar
 
@@ -17,7 +18,7 @@ from . import __version__
 from .config import Config
 from .dependencies import BIN_SUFFIX, EnvManager
 from .downloader import DownloadThread
-from .file_utils import folder_problem, remove_stale_temp_files
+from .file_utils import folder_name_problem, folder_problem, remove_stale_temp_files
 from .sites import SITES, extract_urls
 from .system import (
     LockManager,
@@ -31,6 +32,10 @@ from .system import (
     setup_logger,
 )
 from .translations import LANGUAGE_LABELS, LANGUAGE_OPTIONS, format_log_entry, t
+
+# CustomTkinter keeps every window it made in this dict (window -> DPI) and never removes one: each closed Settings
+# window, message box or log window stayed in memory with all its widgets. Weak keys let a closed window go.
+ctk.ScalingTracker.window_dpi_scaling_dict = weakref.WeakKeyDictionary(ctk.ScalingTracker.window_dpi_scaling_dict)
 
 
 # --- Theme & widget helpers (change the look in one place) ---
@@ -107,6 +112,104 @@ def text_box(parent, **kwargs) -> ctk.CTkTextbox:
         corner_radius=Theme.CORNER_RADIUS,
         activate_scrollbars=True, **kwargs,
     )
+
+
+class ForgetsGlobalBindings:
+    """Mixed into a CustomTkinter widget: destroyed, it takes back the handlers it bound to every widget (bind_all).
+
+    CustomTkinter never does: each window binds one for clicks, each scrollable frame six for the wheel and Shift. So
+    every closed Settings window stayed in memory (about 80 KB each), and every click or wheel step ran the handlers of
+    all of them (a wheel step took 10 ms after 450 windows).
+    """
+
+    def bind_all(self, sequence=None, func=None, add=None):
+        funcid = super().bind_all(sequence, func, add)
+        if func is not None:
+            # In __dict__ directly: CustomTkinter binds in its __init__, before a subclass could set an attribute.
+            self.__dict__.setdefault("_bound_all", []).append((sequence, funcid))
+        return funcid
+
+    def destroy(self):
+        for sequence, funcid in self.__dict__.pop("_bound_all", []):
+            # Only this widget's handler, as tkinter 3.13's unbind(sequence, funcid) does: unbind_all() drops them all.
+            prefix = f'if {{"[{funcid} '
+            lines = str(self.tk.call("bind", "all", sequence)).split("\n")
+            keep = "\n".join(line for line in lines if not line.startswith(prefix))
+            self.tk.call("bind", "all", sequence, keep if keep.strip() else "")
+            try:
+                # On the root: since Python 3.13 bind_all() lists the command there, and closing the app would delete
+                # it a second time and fail half way.
+                self._root().deletecommand(funcid)
+            except (tk.TclError, AttributeError):   # already deleted; an older tkinter lists none (None)
+                pass
+        super().destroy()
+
+
+class ScrollableFrame(ForgetsGlobalBindings, ctk.CTkScrollableFrame):
+    """CTkScrollableFrame that takes back its wheel and Shift handlers when it is destroyed."""
+
+
+class ChildWindow(ForgetsGlobalBindings, ctk.CTkToplevel):
+    """CTkToplevel that takes back its click handler when it is closed."""
+
+
+def paste_over_selection(event, one_line: bool = False):
+    """<<Paste>> of a tk.Text as on other desktops: the clipboard replaces the selected text (Tk on X11 pastes next to
+    it). one_line: line breaks around the pasted text are dropped (a path copied from a terminal ends in one)."""
+    widget = event.widget
+    try:
+        text = widget.clipboard_get()
+    except tk.TclError:
+        return "break"                      # nothing to paste: the selected text stays
+    if one_line:
+        text = text.strip("\r\n")
+    if widget.tag_ranges("sel"):
+        widget.delete("sel.first", "sel.last")
+    widget.insert("insert", text)
+    widget.see("insert")
+    return "break"                          # Tk's own paste would insert it a second time
+
+
+class PathEntry(ctk.CTkTextbox):
+    """The one-line folder field: a tk.Text whose get() / insert() / delete() take tk.Entry's indices (0, "end").
+
+    Tk 8.6's Entry counts a character outside the BMP (an emoji, 𠮷) as two and splits it when it is edited: one
+    Backspace behind "😀" left garbage in the field, which Enter then created as a folder, and corrupted memory, which
+    crashed the program a moment later. tk.Text keeps such a character whole.
+    """
+
+    def __init__(self, master, **kwargs):
+        super().__init__(master, wrap="none", activate_scrollbars=False, **kwargs)
+        # Keys that type a tab or a line break in tk.Text: in an Entry, Tab moves the focus and the others do nothing.
+        self.bind("<Tab>", lambda e: self._textbox.event_generate("<<NextWindow>>") or "break")
+        self.bind("<Control-i>", lambda e: "break")
+        self.bind("<Control-o>", lambda e: "break")
+        self.bind("<<Paste>>", lambda e: paste_over_selection(e, one_line=True))
+
+    @staticmethod
+    def _index(index) -> str:
+        if index == "end":
+            return "end-1c"                 # tk.Text always ends in a line break that is not part of the field
+        return f"1.0+{index}c" if isinstance(index, int) else index
+
+    def get(self, index1=0, index2="end") -> str:
+        return super().get(self._index(index1), self._index(index2))
+
+    def insert(self, index, text, tags=None):
+        return super().insert(self._index(index), text, tags)
+
+    def delete(self, index1, index2=None):
+        return super().delete(self._index(index1), None if index2 is None else self._index(index2))
+
+    def destroy(self):
+        # CustomTkinter's text box reschedules a scrollbar check with after() for as long as it lives. Left pending, it
+        # ran after the field was gone and called whatever command had taken its name (tkinter names them after object
+        # ids, which Python reuses): in a stress test, a lambda of the next Settings window.
+        mine = set(self._tclCommands or ())
+        for after_id in self.tk.splitlist(self.tk.call("after", "info")):
+            if str(self.tk.call("after", "info", after_id)[0]) in mine:
+                self.tk.call("after", "cancel", after_id)
+        super().destroy()
 
 
 def _alive(widget) -> bool:
@@ -227,7 +330,7 @@ class GUILogHandler(logging.Handler):
 
 
 # --- Dialog base ---
-class _Dialog(ctk.CTkToplevel):
+class _Dialog(ChildWindow):
     """Dark Toplevel centred on its parent. Modal dialogs grab the input as soon as the window is mapped."""
     _W, _H = 400, 200
     _MIN_SIZE: tuple[int, int] | None = None     # None: fixed size
@@ -258,7 +361,8 @@ class _Dialog(ctk.CTkToplevel):
         parent.update_idletasks()
         x = parent.winfo_rootx() + (parent.winfo_width() - self._W) // 2
         y = parent.winfo_rooty() + (parent.winfo_height() - self._H) // 2
-        self.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+        self._x, self._y = max(x, 0), max(y, 0)
+        self.geometry(f"+{self._x}+{self._y}")
 
         if self._MODAL:
             # grab_set() raises "grab failed: window not viewable" if called before the
@@ -292,18 +396,14 @@ class _Dialog(ctk.CTkToplevel):
 # --- Custom MessageBox ---
 class CustomMessageBox(_Dialog):
     _GROWS = True       # a long message (a folder path in an error) needs more than 200 px
+    _SCREEN_MARGIN = 60  # kept free below the window: desktop panels
 
     def __init__(self, parent, title, message, yes_no=False):
         super().__init__(parent, title)
         self.result = None
 
-        ctk.CTkLabel(
-            self, text=message, font=Theme.font(), text_color=Theme.TEXT,
-            wraplength=350, justify="center"
-        ).pack(expand=True, fill="both", padx=20, pady=(30, 10))
-
         btn_frame = ctk.CTkFrame(self, fg_color="transparent")
-        btn_frame.pack(side="bottom", pady=(0, 20))
+        btn_frame.pack(side="bottom", pady=(0, 20))      # before the message: it gets the space it needs first
 
         if yes_no:
             outline_button(btn_frame, t("btn_yes"), self._on_yes, 80, 30).pack(side="left", padx=10)
@@ -311,7 +411,37 @@ class CustomMessageBox(_Dialog):
         else:
             outline_button(btn_frame, t("btn_ok"), self._on_yes, 80, 30).pack()
 
+        self._show_message(message)
         self.protocol("WM_DELETE_WINDOW", self._on_no)
+
+    def _show_message(self, message):
+        """A message taller than the screen pushed the buttons below its bottom (a folder path of thousands of
+        characters: 1850 px), and 100 KB of pasted text made X refuse the window, which ended the program. Such a
+        message is shown in a box that scrolls, in a window of two thirds of the screen at most; only a message that
+        cannot be very tall gets a label."""
+        screen = self.winfo_screenheight()
+        room = screen * 2 // 3
+        label = None
+        if len(message) <= 1500 and message.count("\n") <= 20:          # a few hundred px at most
+            label = ctk.CTkLabel(
+                self, text=message, font=Theme.font(), text_color=Theme.TEXT,
+                wraplength=350, justify="center"
+            )
+            label.pack(expand=True, fill="both", padx=20, pady=(30, 10))
+            self.update_idletasks()
+            if self.winfo_reqheight() > room:                           # still too tall for this screen
+                label.destroy()
+                label = None
+        if label is None:
+            self.update_idletasks()                                     # the window without the message
+            box = text_box(self, wrap="word", height=max(room - self.winfo_reqheight() - 40, 60))
+            box.insert("1.0", message)
+            box.configure(state="disabled")
+            box.pack(expand=True, fill="both", padx=20, pady=(30, 10))
+            self.update_idletasks()
+        lowest = screen - self._SCREEN_MARGIN - self.winfo_reqheight()   # _Dialog centred it as 200 px tall
+        if self._y > lowest:
+            self.geometry(f"+{self._x}+{max(lowest, 0)}")
 
     def _on_yes(self):
         self.result = True
@@ -431,7 +561,7 @@ class SettingsDialog(_Dialog):
             self._nav_buttons[key] = btn
 
     def _build_content_area(self):
-        self._content_container = ctk.CTkScrollableFrame(self, fg_color="transparent", corner_radius=0)
+        self._content_container = ScrollableFrame(self, fg_color="transparent", corner_radius=0)
         self._content_container.grid(row=0, column=2, sticky="nsew", padx=28, pady=24)
         self._content_container.grid_columnconfigure(0, weight=1)
 
@@ -508,7 +638,7 @@ class SettingsDialog(_Dialog):
         entry_frame.pack(fill="x", padx=16, pady=(0, 14))
         entry_frame.grid_columnconfigure(0, weight=1)
 
-        self._dir_entry = ctk.CTkEntry(
+        self._dir_entry = PathEntry(
             entry_frame, font=Theme.font(12),
             fg_color=Theme.SIDEBAR_BG, text_color=Theme.TEXT,
             border_color=Theme.BORDER, border_width=1, height=34,
@@ -517,7 +647,7 @@ class SettingsDialog(_Dialog):
         self._dir_entry.grid(row=0, column=0, sticky="ew")
         self._dir_entry.insert(0, Config.DOWNLOAD_DIR)
         self._dir_entry.bind("<FocusOut>", lambda e: self._on_focus_out())
-        self._dir_entry.bind("<Return>", lambda e: self._on_save())
+        self._dir_entry.bind("<Return>", lambda e: self._on_save() or "break")      # "break": no line break typed
 
         self._status_lbl = ctk.CTkLabel(
             storage_card, text=t("status_autosaved_default"),
@@ -555,6 +685,14 @@ class SettingsDialog(_Dialog):
         )
         self._fmt_opt.grid(row=0, column=1, sticky="e")
 
+        card3 = self._add_section_card("section_login")
+        row3 = self._add_card_row(card3, t("label_other_sites_browser"), t("desc_other_sites_browser"))
+        self._browser_opt = option_menu(
+            row3, [t("opt_off"), *Config.SUPPORTED_BROWSERS], Config.OTHER_SITES_BROWSER or t("opt_off"),
+            self._on_other_sites_browser_change, width=110
+        )
+        self._browser_opt.grid(row=0, column=1, sticky="e")
+
     def _render_about(self):
         self._add_page_header("tab_about")
         card = self._add_section_card("section_env")
@@ -588,14 +726,17 @@ class SettingsDialog(_Dialog):
             if self._refuse_while_downloading("msg_dir_change_busy", self._restore_dir_entry):
                 return False
             path = os.path.abspath(raw_path) if exact else Config.resolve_path(raw_path)
-            if not os.path.isdir(path):
+            problem = folder_name_problem(path)          # before creating it: a refused name left an empty folder
+            if not problem and not os.path.isdir(path):
                 try:
                     os.makedirs(path, exist_ok=True)
-                except (OSError, ValueError) as e:
+                # RecursionError: makedirs() recurses once per missing folder, and a list of URLs pasted here by
+                # mistake is a path of more than a thousand.
+                except (OSError, ValueError, RecursionError) as e:
                     self._restore_dir_entry()
                     CustomMessageBox(self, t("dlg_error"), t("msg_dir_create_failed", error=e)).show()
                     return False
-            problem = folder_problem(path)
+            problem = problem or folder_problem(path)
             if problem:
                 # Anything accepted here is shown as "✓ Auto-saved" and would only fail later, URL by URL.
                 self._restore_dir_entry()
@@ -628,6 +769,7 @@ class SettingsDialog(_Dialog):
         if not os.path.isdir(initial):
             initial = Config.BASE_PATH
         self._browsing = True
+        self.after(0, self._lock_chooser_field)          # runs in the chooser's own event loop, once it is made
         try:
             # Tk's own chooser: cancelling it returns an empty string or an empty tuple, so test for truth, not for "".
             chosen = filedialog.askdirectory(parent=self, initialdir=initial, title=t("dlg_select_dir"))
@@ -637,6 +779,17 @@ class SettingsDialog(_Dialog):
             self._apply_dir(chosen, exact=True)
             self.lift()
             self.focus()
+
+    def _lock_chooser_field(self):
+        """Tk's folder chooser shows the path in a ttk entry, which has the defect the folder field had: editing it next
+        to an emoji crashed the program in a stress test. Without the TEntry bindings nothing can be typed into it (a
+        new folder is typed into the folder field), while the chooser still writes the folder that is open into it."""
+        try:
+            entry = self.tk.globalgetvar("::tk::dialog::file::__tk_choosedir(ent)")
+            self.tk.call("bindtags", entry,
+                         [tag for tag in self.tk.splitlist(self.tk.call("bindtags", entry)) if tag != "TEntry"])
+        except tk.TclError:
+            pass                                # no such chooser (another Tk): it is left as it is
 
     def _on_reset(self):
         self._apply_dir(Config.BASE_PATH, exact=True)
@@ -704,6 +857,17 @@ class SettingsDialog(_Dialog):
             self._save_settings()
             self._logger.info("Merge format set to: %s", Config.MERGE_FORMAT)
 
+    def _on_other_sites_browser_change(self, value: str):
+        if self._refuse_while_downloading(
+                "msg_settings_busy",
+                lambda: self._set_option("_browser_opt", Config.OTHER_SITES_BROWSER or t("opt_off"))):
+            return
+        browser = "" if value == t("opt_off") else value
+        if browser == "" or browser in Config.SUPPORTED_BROWSERS:
+            Config.OTHER_SITES_BROWSER = browser
+            self._save_settings()
+            self._logger.info("Browser for other sites set to: %s", browser or "off")
+
     def _refresh_language(self):
         self.title(t("settings_title"))
         self._sidebar_header_lbl.configure(text=t("settings_sidebar_header"))
@@ -735,6 +899,11 @@ class App(ctk.CTk):
         ctk.set_default_color_theme("blue")
         super().__init__()
         self.configure(fg_color=Theme.BG)
+        # Ctrl+A selects all, as on other desktops, with Caps Lock or Shift too: Tk on X11 makes Ctrl+A an Emacs key that
+        # goes to the start of the line, and Ctrl+A with Caps Lock (keysym "A") one that selects up to it.
+        self.event_delete("<<LineStart>>", "<Control-Key-a>", "<Control-Lock-Key-A>")
+        self.event_delete("<<SelectLineStart>>", "<Control-Key-A>", "<Control-Lock-Key-a>")
+        self.event_add("<<SelectAll>>", "<Control-Key-a>", "<Control-Key-A>")
 
         Theme.resolve_fonts()
 
@@ -1015,6 +1184,7 @@ class App(ctk.CTk):
         self._listbox.grid(row=1, column=0, padx=0, pady=(0, 14), sticky="nsew")
         self._listbox.bind("<KeyRelease>", lambda e: self._refresh_count())
         self._listbox.bind("<<Paste>>", lambda e: self.after_idle(self._refresh_count))
+        self._listbox.bind("<<Paste>>", paste_over_selection)        # after the line above: it ends the event
         # Middle-click (X11 primary selection) paste does not fire <KeyRelease>.
         self._listbox.bind("<ButtonRelease-2>", lambda e: self.after_idle(self._refresh_count))
         self._listbox.bind("<ButtonRelease-3>", self._on_listbox_right_click)
@@ -1107,6 +1277,8 @@ class App(ctk.CTk):
             return
         if not text:
             return
+        if self._listbox.tag_ranges("sel"):          # as with Ctrl+V: the clipboard replaces the selected text
+            self._listbox.delete("sel.first", "sel.last")
         # Keep every pasted URL on its own line; previously consecutive pastes were glued
         # together ("...status/1https://x.com/...") into one invalid URL.
         before = self._listbox.get("insert linestart", "insert")
@@ -1188,7 +1360,7 @@ class App(ctk.CTk):
             self._log_window.focus()
             return
 
-        self._log_window = ctk.CTkToplevel(self)
+        self._log_window = ChildWindow(self)
         self._log_window.title(t("log_expanded_title"))
         self._log_window.geometry("900x650")
         self._log_window.minsize(600, 400)
@@ -1244,8 +1416,7 @@ class App(ctk.CTk):
             return              # the folder typed in Settings was refused, with a message: nothing starts in the old one
         urls = self._get_valid_urls()
         if not urls:
-            sites = ", ".join(s.name for s in SITES)
-            CustomMessageBox(self, t("dlg_notice"), t("msg_no_valid_url", sites=sites)).show()
+            CustomMessageBox(self, t("dlg_notice"), t("msg_no_valid_url")).show()
             return
 
         self._close_custom_menu()

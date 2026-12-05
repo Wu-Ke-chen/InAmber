@@ -31,7 +31,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
             "A download task is currently in progress. Force closing may result in corrupted files.\n"
             "Are you sure you want to exit?"
         ),
-        "msg_no_valid_url": "Please enter at least one valid URL ({sites}).",
+        "msg_no_valid_url": "Please enter at least one URL to download (starting with http:// or https://).",
         "settings_title": "Settings",
         "settings_sidebar_header": "SETTINGS",
         "tab_general": "General",
@@ -57,6 +57,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "section_media": "Media Format",
         "label_container_format": "Container Format",
         "desc_container_format": "Preferred output container format for merged audio and video.",
+        "section_login": "Sign-in",
+        "label_other_sites_browser": "Browser for Other Sites",
+        "desc_other_sites_browser": "Sites other than X use this browser's login, for videos that need an account. Off: as a guest.",
+        "opt_off": "Off",
         "section_env": "Environment & Dependencies",
         "about_version_title": "Version",
         "about_ytdlp_title": "yt-dlp Engine",
@@ -98,7 +102,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
             "目前有下載任務正在進行中，強制關閉可能導致檔案損毀。\n"
             "確定要離開嗎？"
         ),
-        "msg_no_valid_url": "請輸入至少一個有效的網址（{sites}）。",
+        "msg_no_valid_url": "請輸入至少一個要下載的網址（以 http:// 或 https:// 開頭）。",
         "settings_title": "設定",
         "settings_sidebar_header": "設定",
         "tab_general": "一般",
@@ -124,6 +128,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "section_media": "媒體格式",
         "label_container_format": "封裝格式",
         "desc_container_format": "合併音訊與視訊時偏好的輸出封裝格式。",
+        "section_login": "登入",
+        "label_other_sites_browser": "其他網站的登入瀏覽器",
+        "desc_other_sites_browser": "X 以外的網站改用這個瀏覽器的登入狀態，下載需要帳號的影片。關閉：以訪客身分下載。",
+        "opt_off": "關閉",
         "section_env": "環境與相依套件",
         "about_version_title": "版本",
         "about_ytdlp_title": "yt-dlp 引擎",
@@ -154,6 +162,7 @@ LOG_TRANSLATIONS_ZH: dict[str, str] = {
     "Cannot save %s: the change lasts only until the app is closed.": "無法儲存 %s：此變更只在本次執行期間有效。",
     "Max attempts set to: %d": "最大嘗試次數已設定為：%d",
     "Merge format set to: %s": "封裝格式已設定為：%s",
+    "Browser for other sites set to: %s": "其他網站的登入瀏覽器已設定為：%s",
     "Language set to: %s": "介面語言已設定為：%s",
     "UI callback failed": "介面回呼執行失敗",
     "yt-dlp update check failed.": "yt-dlp 更新檢查失敗。",
@@ -181,6 +190,11 @@ LOG_TRANSLATIONS_ZH: dict[str, str] = {
     "✅ Using the system ffmpeg: %s": "✅ 改用系統的 ffmpeg：%s",
     "❌ ffmpeg download or extraction failed: %s": "❌ ffmpeg 下載或解壓縮失敗：%s",
     "  Please download manually: https://ffmpeg.org/download.html": "  請手動下載：https://ffmpeg.org/download.html",
+    "⚠️ No Deno build for this architecture (%s): YouTube may offer fewer formats.": (
+        "⚠️ 此系統架構（%s）沒有 Deno 可用：YouTube 可能缺少部分畫質。"
+    ),
+    "✅ Deno download complete": "✅ Deno 下載完成",
+    "⚠️ Deno download failed (%s): YouTube may offer fewer formats.": "⚠️ Deno 下載失敗（%s）：YouTube 可能缺少部分畫質。",
     "Checking for yt-dlp updates...": "正在檢查 yt-dlp 更新...",
     "Could not find %s, skipping update.": "找不到 %s，略過更新。",
     "✅ yt-dlp update check complete": "✅ yt-dlp 更新檢查完成",
@@ -207,8 +221,8 @@ LOG_TRANSLATIONS_ZH: dict[str, str] = {
     "Cannot use the download folder %s: %s": "無法使用下載資料夾 %s：%s",
     "Processing [%d/%d]: %s": "正在處理 [%d/%d]：%s",
     "🎉 Task complete! Successfully downloaded %d / %d video(s).": "🎉 任務完成！成功下載 %d / %d 部影片。",
-    "Some URLs failed to download. Check download_failed.txt for details.": (
-        "部分網址下載失敗，請查看 download_failed.txt 了解詳情。"
+    "Some URLs failed to download. Check failed_urls.txt for details.": (
+        "部分網址下載失敗，請查看 failed_urls.txt 了解詳情。"
     ),
     "Download interrupted by shutdown; %d URL(s) kept in .processing.list for resume.": (
         "下載因程式關閉而中斷；已保留 %d 個網址於 .processing.list 供下次續傳。"
@@ -218,8 +232,8 @@ LOG_TRANSLATIONS_ZH: dict[str, str] = {
     "Stopped %d leftover yt-dlp process group(s) from an earlier run.": "已結束上次執行遺留的 %d 組 yt-dlp 行程。",
     "Unexpected fatal error in background thread.": "背景執行緒發生未預期的嚴重錯誤。",
     "Unexpected error while downloading %s": "下載 %s 時發生未預期的錯誤",
-    "Cannot record the failed URL in download_failed.txt (%s): %s": (
-        "無法把失敗的網址記入 download_failed.txt（%s）：%s"
+    "Cannot record the failed URL in failed_urls.txt (%s): %s": (
+        "無法把失敗的網址記入 failed_urls.txt（%s）：%s"
     ),
     "The network seems to be down (%d failure(s) in a row); stopping. %d URL(s) stay in the list.": (
         "網路似乎已中斷（連續 %d 次失敗），已停止；%d 個網址保留在清單中。"
@@ -232,6 +246,9 @@ LOG_TRANSLATIONS_ZH: dict[str, str] = {
     "Failed to read Firefox cookies: %s": "讀取 Firefox cookies 失敗：%s",
     "⚠️ Cannot write %s: %s": "⚠️ 無法寫入 %s：%s",
     "✅ Browser cookies available (%s), will be used automatically": "✅ 瀏覽器 cookies 可用（%s），將自動使用",
+    "⚠️ Could not read any cookies from %s (Settings → Advanced): other sites are downloaded as a guest.": (
+        "⚠️ 無法從 %s 讀到任何 cookies（設定 → 進階）：其他網站將以訪客身分下載。"
+    ),
     "⚠️ yt-dlp failed to extract cookies from %s, trying fallback...": "⚠️ yt-dlp 無法從 %s 擷取 cookies，正在嘗試備用方案...",
     "Using unverified cookies from %s.": "使用來自 %s 的未驗證 cookies。",
     "⚠️ Cannot acquire cookies, will attempt download as guest (success rate is extremely low).": (
@@ -264,6 +281,11 @@ LOG_TRANSLATIONS_ZH: dict[str, str] = {
 LOG_ARG_TRANSLATIONS_ZH: dict[str, str] = {
     ".processing.list (crash-resume) + download_queue.txt": ".processing.list（異常中斷續傳）+ download_queue.txt",
     "Please log into x.com in your browser, then restart the downloader.": "請先在瀏覽器中登入 x.com，然後重新啟動下載器。",
+    "off": "關閉",
+    "this site": "此網站",
+    "Log into the site in your browser, then choose that browser under Settings → Advanced.": (
+        "請先在瀏覽器中登入該網站，再到「設定 → 進階」選擇那個瀏覽器。"
+    ),
 }
 
 # Log messages are written in English (the source language). To add a language, give it an entry here

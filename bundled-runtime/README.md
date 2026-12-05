@@ -1,7 +1,7 @@
 # Bundled runtime
 
 `linux-x86_64.tar.gz` and `linux-aarch64.tar.gz` hold the Python and Tk that X-Downloader runs on, so that a
-project folder freshly downloaded from GitHub works with nothing installed. `start_gui.sh` unpacks the one
+project folder freshly downloaded from GitHub works with nothing installed. `start.sh` unpacks the one
 for this CPU into `.runtime/` on the first launch.
 
 Each bundle carries Python, Tcl/Tk with Xft, CustomTkinter, the CA certificates, and all shared libraries down to

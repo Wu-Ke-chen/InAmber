@@ -30,8 +30,9 @@ class TestAddingASite(Base):
     def test_url_helpers_pick_up_the_new_site(self):
         with mock.patch.object(sites, "SITES", [sites.X, EXAMPLE]):
             self.assertIs(sites.find_site("https://example.com/v/1"), EXAMPLE)
+            self.assertIs(sites.find_site("https://other.org/"), sites.GENERIC)        # a site not listed
             self.assertEqual(sites.extract_urls("https://example.com/v/1 https://x.com/a/status/1 https://other.org/"),
-                             ["https://example.com/v/1", "https://x.com/a/status/1"])
+                             ["https://example.com/v/1", "https://x.com/a/status/1", "https://other.org/"])
 
     def test_a_new_site_is_downloaded_with_the_defaults(self):
         self.install_fake_tools()

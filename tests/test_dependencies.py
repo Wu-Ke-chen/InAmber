@@ -9,6 +9,7 @@ import tarfile
 import threading
 import time
 import unittest
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
@@ -277,6 +278,84 @@ class TestDownloadedToolsMatchTheirChecksums(Base):
             self.assertTrue(EnvManager(self.log)._download_ffmpeg())
         with open(Config.FFMPEG_EXE, "rb") as f:
             self.assertEqual(f.read(), self.PROGRAM)
+
+
+class TestDenoForOtherSites(Base):
+    """yt-dlp needs a JavaScript runtime for YouTube (since 2025.11). Deno is fetched and checked like yt-dlp and ffmpeg,
+    but only for a batch with a URL of another site, and a batch never waits for it: without it YouTube finds fewer
+    formats, and everything else is the same."""
+    NAME = "deno-x86_64-unknown-linux-gnu.zip"
+    PROGRAM = TestDownloadedToolsMatchTheirChecksums.PROGRAM
+    serve = TestDownloadedToolsMatchTheirChecksums.serve
+    checksums = staticmethod(TestDownloadedToolsMatchTheirChecksums.checksums)
+
+    def setUp(self):
+        super().setUp()
+        self.install_fake_tools()
+
+    @classmethod
+    def zipped(cls, member: str = "deno") -> bytes:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr(member, cls.PROGRAM)
+        return buf.getvalue()
+
+    def deno_from(self, archive: bytes, listed: bytes | None = None):
+        """Deno's download and its own SHA-256 list (<name>.sha256sum) on a local server."""
+        Config.DENO_URL = self.serve({
+            f"/latest/download/{self.NAME}": archive,
+            f"/latest/download/{self.NAME}.sha256sum": self.checksums(self.NAME, archive if listed is None else listed),
+        }) + f"/latest/download/{self.NAME}"
+
+    def leftovers(self):
+        return [p for p in (Config.DENO_EXE + ".tmp", Config.DENO_ARCHIVE) if os.path.exists(p)]
+
+    def test_it_is_installed_for_a_batch_with_another_site(self):
+        self.deno_from(self.zipped())
+        self.assertTrue(EnvManager(self.log).check_all(js_runtime=True))
+        with open(Config.DENO_EXE, "rb") as f:
+            self.assertEqual(f.read(), self.PROGRAM)
+        self.assertTrue(os.access(Config.DENO_EXE, os.X_OK))
+        self.assertEqual(self.leftovers(), [])
+
+    def test_it_is_not_fetched_for_x_alone(self):
+        self.deno_from(self.zipped())
+        self.assertTrue(EnvManager(self.log).check_all())
+        self.assertFalse(os.path.exists(Config.DENO_EXE))
+
+    def test_without_it_the_batch_goes_on(self):
+        for name, archive, listed in (("another build", self.zipped(), b"another build"),
+                                      ("no deno in the zip", self.zipped("bin/deno"), None),
+                                      ("not a zip", b"PK, but not a zip", None)):
+            with self.subTest(name):
+                self.deno_from(archive, listed)
+                with self.assertLogs(self.log, "WARNING") as logs:
+                    self.assertTrue(EnvManager(self.log).check_all(js_runtime=True))
+                self.assertFalse(os.path.exists(Config.DENO_EXE))
+                self.assertEqual(self.leftovers(), [])
+                self.assertTrue(any("Deno download failed" in line for line in logs.output), logs.output)
+
+    def test_a_cpu_without_a_build_is_only_reported(self):
+        Config.DENO_URL = ""
+        with self.assertLogs(self.log, "INFO") as logs:
+            self.assertTrue(EnvManager(self.log).check_all(js_runtime=True))
+        self.assertTrue(any("No Deno build" in line for line in logs.output), logs.output)
+        self.assertEqual([line for line in logs.output if "Missing or corrupted" in line], [])
+
+    def test_it_is_not_fetched_while_yt_dlp_is_missing(self):
+        os.remove(Config.YT_DLP_EXE)                        # and YT_DLP_URL cannot be reached: it stays missing
+        with mock.patch.object(EnvManager, "_download_deno") as fetch:
+            self.assertFalse(EnvManager(self.log).check_all(js_runtime=True))
+        self.assertFalse(fetch.called)
+
+    def test_a_stop_while_it_is_fetched_is_a_stop(self):
+        ProcessManager.cancel()                             # the Stop button, while the download runs
+        self.addCleanup(ProcessManager.clear_cancel)
+        self.deno_from(self.zipped())
+        with self.assertRaises(ShutdownRequested):          # CancelRequested: not a failed download
+            EnvManager(self.log)._download_deno()
+        self.assertFalse(os.path.exists(Config.DENO_EXE))
+        self.assertEqual(self.leftovers(), [])
 
 
 class TestTheUpdateSaysWhatHappened(Base):

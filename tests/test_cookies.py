@@ -262,6 +262,98 @@ class TestCookies(Base):
         self.assertEqual(m.get_cookie_args(), ["--cookies-from-browser", "firefox:" + prof])
 
 
+class TestASiteWithoutALoginCookieIsNotLookedUp(Base):
+    """A site that names no login cookie (the one for every other site, see sites.py) was looked up like X: every browser
+    database was copied for a query that names no host (an SQL syntax error), yt-dlp probed every installed browser, and
+    the cookies file of no name was the project folder itself, which then got mode 0600 and locked the program out."""
+    GUEST = sites.Site(name="Guest", url_prefixes=("https://video.example/",), cookie_domains=(), login_cookie="",
+                       required_cookies=(), probe_url="", cookies_name="")
+
+    def setUp(self):
+        super().setUp()
+        self.install_fake_tools()                       # a probe of a browser would show up in calls.log
+        self.home = tempfile.mkdtemp(prefix="home_", dir=SANDBOX)
+        patcher = mock.patch.dict(os.environ, {"HOME": self.home, "XDG_CONFIG_HOME": os.path.join(self.home, ".config"),
+                                               "XDG_RUNTIME_DIR": tempfile.mkdtemp(prefix="run_", dir=SANDBOX)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        make_firefox_profile(os.path.join(self.home, ".mozilla", "firefox"), "p.default",
+                             [("sid", "A", ".video.example")])
+        make_chromium_cookies(os.path.join(self.home, ".config", "google-chrome", "Default", "Network", "Cookies"),
+                              [("sid", ".video.example")])
+        # mkdtemp made it 0700, which the cookies-file check leaves alone: only a folder others can read gets chmod.
+        os.chmod(self.base, 0o755)
+        self.addCleanup(os.chmod, self.base, 0o700)     # also when the code under test took it away
+
+    def test_no_browser_is_looked_at_and_nothing_is_changed(self):
+        m = BrowserCookieManager(self.log, self.GUEST)
+        with mock.patch("xdownloader.cookies.sqlite3.connect", wraps=sqlite3.connect) as connect:
+            self.assertTrue(m.ensure_cookies())
+            self.assertEqual(m.get_cookie_args(), [])
+            with m.cookie_args() as args:
+                self.assertEqual(args, [])
+        self.assertEqual(stat.S_IMODE(os.stat(self.base).st_mode), 0o755)
+        self.assertFalse(connect.called)
+        self.assertEqual(self.calls(), [])
+
+
+class TestTheBrowserChosenForOtherSites(Base):
+    """Settings → Advanced names the browser whose cookies the sites without a login cookie of their own get. Nothing
+    tells whether that browser is logged into a given site, so all that is checked is that yt-dlp can read its cookies;
+    otherwise those sites are downloaded as a guest."""
+
+    def setUp(self):
+        super().setUp()
+        self.install_fake_tools()
+        self.home = tempfile.mkdtemp(prefix="home_", dir=SANDBOX)
+        patcher = mock.patch.dict(os.environ, {"HOME": self.home, "XDG_CONFIG_HOME": os.path.join(self.home, ".config"),
+                                               "XDG_RUNTIME_DIR": tempfile.mkdtemp(prefix="run_", dir=SANDBOX)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.firefox = os.path.join(self.home, ".mozilla", "firefox")
+
+    def probe_prints(self, output: str):
+        write_fake_ytdlp(f"""\
+            echo "$@" >> "$(dirname "$0")/calls.log"
+            echo "{output}"
+            """)
+
+    def test_off_is_a_guest_and_nothing_runs(self):
+        make_firefox_profile(self.firefox, "p.default", [("sid", "A", ".video.example")])
+        m = BrowserCookieManager(self.log, sites.GENERIC)
+        self.assertTrue(m.ensure_cookies())
+        self.assertEqual(m.get_cookie_args(), [])
+        self.assertEqual(self.calls(), [])
+
+    def test_the_profile_used_last_is_taken_when_yt_dlp_reads_it(self):
+        old = make_firefox_profile(self.firefox, "old.default", [("sid", "OLD", ".video.example")])
+        then = time.time() - 3600
+        os.utime(os.path.join(old, "cookies.sqlite"), (then, then))
+        prof = make_firefox_profile(self.firefox, "new.default", [("sid", "NEW", ".video.example")])
+        self.probe_prints("Extracted 3 cookies from firefox")
+        with mock.patch.object(Config, "OTHER_SITES_BROWSER", "firefox"), \
+                mock.patch("xdownloader.cookies.sqlite3.connect", wraps=sqlite3.connect) as connect:
+            m = BrowserCookieManager(self.log, sites.GENERIC)
+            self.assertTrue(m.ensure_cookies())
+            with m.cookie_args() as args:             # a run gets it as it is: no copy of Firefox's database
+                self.assertEqual(args, ["--cookies-from-browser", "firefox:" + prof])
+        self.assertFalse(connect.called)
+        self.assertEqual(m.get_cookie_args(), ["--cookies-from-browser", "firefox:" + prof])
+        probe = self.calls()[0].split()
+        self.assertEqual(probe[probe.index("--cookies-from-browser") + 1], "firefox:" + prof)
+        self.assertEqual(probe[-2:], ["--", "https://example.invalid/"])
+
+    def test_cookies_that_cannot_be_read_make_a_guest(self):
+        for output in ("Extracted 0 cookies from chrome", "ERROR: could not find chrome cookies database"):
+            with self.subTest(output=output), mock.patch.object(Config, "OTHER_SITES_BROWSER", "chrome"):
+                self.probe_prints(output)
+                m = BrowserCookieManager(self.log, sites.GENERIC)
+                with self.assertLogs(self.log, "WARNING") as logs:
+                    self.assertTrue(m.ensure_cookies())
+                self.assertEqual(m.get_cookie_args(), [])
+                self.assertTrue(any("Could not read any cookies from chrome" in line for line in logs.output), logs)
+
+
 class TestCookieSnapshotsLeaveNothingBehind(Base):
     """To read a browser's cookie database the program copies all of it (every site's cookies, in plain text for
     Firefox) into the temp folder, which is the project folder's .tmp/ when /tmp is noexec. A run killed while it held

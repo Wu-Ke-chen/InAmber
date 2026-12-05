@@ -120,7 +120,7 @@ class TestTranslationTables(unittest.TestCase):
 
     def test_site_login_hints_are_translated(self):
         # A new Site needs its login_hint added to LOG_ARG_TRANSLATIONS (otherwise it stays English).
-        for site in sites.SITES:
+        for site in (*sites.SITES, sites.GENERIC):
             for lang in FOREIGN_LANGUAGES:
                 if site.login_hint:
                     self.assertIn(site.login_hint, translations.LOG_ARG_TRANSLATIONS[lang], f"{site.name} / {lang}")
