@@ -116,6 +116,21 @@ class TestSystemFfmpegFallback(Base):
         self.assertTrue(EnvManager(self.log).check_all())     # point_config_to() made the URL unreachable
         self.assertEqual(Config.FFMPEG_EXE, self.system_ffmpeg)
 
+    def test_a_small_system_ffmpeg_is_not_downloaded_over(self):
+        # A wrapper script (`exec docker run ... ffmpeg "$@"`) is far below 1 KiB. Taken for a damaged download, it was
+        # fetched again by the next batch, and the new ffmpeg was written over the user's own file (measured: outside the
+        # project folder, which stayed empty).
+        wrapper = '#!/bin/sh\nexec docker run --rm -v "$PWD:/w" -w /w jrottenberg/ffmpeg "$@"\n'
+        with open(self.system_ffmpeg, "w") as f:
+            f.write(wrapper)
+        self.assertTrue(EnvManager(self.log).check_all())     # the download fails: the system's ffmpeg is used
+        self.assertEqual(Config.FFMPEG_EXE, self.system_ffmpeg)
+        with mock.patch.object(EnvManager, "_download_ffmpeg") as fetch:
+            self.assertTrue(EnvManager(self.log).check_all())     # the next batch
+        self.assertFalse(fetch.called)
+        with open(self.system_ffmpeg) as f:
+            self.assertEqual(f.read(), wrapper)
+
     def test_yt_dlp_is_pointed_at_it(self):
         Config.FFMPEG_URL = ""
         EnvManager(self.log).check_all()
@@ -417,6 +432,31 @@ class TestStopWhileTheToolsAreFetched(Base):
         self.addCleanup(server.shutdown)
         return f"http://127.0.0.1:{server.server_address[1]}/rel/yt-dlp_linux"
 
+    def quiet_server(self, half_way: bool) -> str:
+        """The address of a server that stops answering: as soon as it has the request, or (*half_way*) after the first
+        bytes of the file. A dead Wi-Fi or a firewall that drops packets does that; only a timeout ends the wait."""
+        release = threading.Event()
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if half_way:
+                    self.send_response(200)
+                    self.send_header("Content-Length", "100000")
+                    self.end_headers()
+                    self.wfile.write(b"x" * 4096)
+                    self.wfile.flush()
+                release.wait(30)
+
+            def log_message(self, *args):
+                pass
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(release.set)
+        return f"http://127.0.0.1:{server.server_address[1]}"
+
     def installed(self):
         """What the attempt left of yt-dlp in the project folder (program, launcher script, temp file)."""
         return sorted(n for n in os.listdir(self.base) if n.startswith("yt-dlp"))
@@ -459,6 +499,33 @@ class TestStopWhileTheToolsAreFetched(Base):
         thread.join(15)
         self.assertEqual(outcome, {"r": "CancelRequested"})         # a stop, not a failed download
         self.assertEqual(self.installed(), [])
+
+    def test_stop_while_the_connection_is_quiet_is_a_stop(self):
+        # Stop cannot reach a request that waits for bytes: only its timeout ends it. That timeout was logged as
+        # "yt-dlp download failed ... Please download manually", and the batch then began to fetch ffmpeg although Stop
+        # had been pressed (measured with a silent server: Stop at 1 s ended the batch after two timeouts, as a failure).
+        for case, half_way in (("no answer at all", False), ("quiet half way through", True)):
+            with self.subTest(case):
+                base = self.quiet_server(half_way)
+                Config.YT_DLP_URL, Config.FFMPEG_URL = f"{base}/yt-dlp_linux", f"{base}/ffmpeg.tar.xz"
+                Config.HTTP_TIMEOUT = 2
+                ProcessManager.clear_cancel()
+                outcome = {}
+
+                def work():
+                    try:
+                        outcome["r"] = EnvManager(self.log).check_all()
+                    except ShutdownRequested as e:
+                        outcome["r"] = type(e).__name__
+                with self.assertLogs(self.log, "INFO") as logs:
+                    thread = threading.Thread(target=work)
+                    thread.start()
+                    time.sleep(0.5)
+                    ProcessManager.cancel()                         # the Stop button
+                    thread.join(15)
+                self.assertEqual(outcome, {"r": "CancelRequested"})     # a stop, not a failed download
+                self.assertEqual([line for line in logs.output if line.startswith(("WARNING", "ERROR"))], [])
+                self.assertEqual([line for line in logs.output if "ffmpeg" in line], [])  # the next one is not begun
 
 
 if __name__ == "__main__":

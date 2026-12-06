@@ -52,7 +52,10 @@ class EnvManager:
         # Prevent 0-byte or corrupt files from passing the check. After _install() the program may be path.bin, and
         # path is the script that starts it: a .bin without that script is not an installation.
         program = path + BIN_SUFFIX if os.path.isfile(path + BIN_SUFFIX) else path
-        if os.path.isfile(path) and os.path.isfile(program) and os.path.getsize(program) > 1024:
+        # Only a file we downloaded is judged by its size. The system's ffmpeg (see _use_system_ffmpeg) may be a wrapper
+        # script of a few lines, and a download to replace it would be written over the user's own file.
+        ours = os.path.dirname(path) == Config.BASE_PATH
+        if os.path.isfile(path) and os.path.isfile(program) and (not ours or os.path.getsize(program) > 1024):
             if not os.access(path, os.X_OK):
                 try:
                     os.chmod(path, 0o755)
@@ -71,27 +74,34 @@ class EnvManager:
         Raises OSError if the connection dropped early: reading just returns b'' on a
         truncated body, so a half-downloaded file would otherwise look like a success.
         Also if *checksums*, the SHA-256 list published in the same folder as *url*, gives another digest for it.
-        Raises ShutdownRequested / CancelRequested as soon as the program closes or Stop is pressed.
+        Raises ShutdownRequested / CancelRequested as soon as the program closes or Stop is pressed: at the next bytes
+        that arrive, or, for a request that waits for bytes that never come, when its timeout ends the wait.
         """
-        digest = hashlib.sha256()
-        req = urllib.request.Request(url, headers={"User-Agent": "X-Downloader"})
-        with urllib.request.urlopen(req, timeout=Config.HTTP_TIMEOUT) as resp, \
-                open(dest, 'wb') as out:
-            # read1(): whatever has arrived, instead of waiting for a full MiB, so that Stop is noticed at once.
-            while chunk := resp.read1(1024 * 1024):
-                ProcessManager.raise_if_stopped()
-                digest.update(chunk)
-                out.write(chunk)
-            expected = resp.headers.get("Content-Length")
-            written = out.tell()
-        if expected is not None:
-            expected = expected.strip()
-            if not expected.isdigit():
-                expected = None
-        if expected is not None and written != int(expected):
-            raise OSError(f"incomplete download ({written} of {expected} bytes): {url}")
-        if checksums and digest.hexdigest() != EnvManager._listed_sha256(url, checksums):
-            raise OSError(f"the download does not match its SHA-256 in {checksums}: {url}")
+        try:
+            digest = hashlib.sha256()
+            req = urllib.request.Request(url, headers={"User-Agent": "X-Downloader"})
+            with urllib.request.urlopen(req, timeout=Config.HTTP_TIMEOUT) as resp, \
+                    open(dest, 'wb') as out:
+                # read1(): whatever has arrived, instead of waiting for a full MiB, so that Stop is noticed at once.
+                while chunk := resp.read1(1024 * 1024):
+                    ProcessManager.raise_if_stopped()
+                    digest.update(chunk)
+                    out.write(chunk)
+                expected = resp.headers.get("Content-Length")
+                written = out.tell()
+            if expected is not None:
+                expected = expected.strip()
+                if not expected.isdigit():
+                    expected = None
+            if expected is not None and written != int(expected):
+                raise OSError(f"incomplete download ({written} of {expected} bytes): {url}")
+            if checksums and digest.hexdigest() != EnvManager._listed_sha256(url, checksums):
+                raise OSError(f"the download does not match its SHA-256 in {checksums}: {url}")
+        except Exception:
+            # Stop cannot reach a request that waits for bytes (a dead network): only its timeout ends it. That timeout
+            # is the Stop and not a failed download, which the callers would log as one, and then fetch the next program.
+            ProcessManager.raise_if_stopped()
+            raise
 
     @staticmethod
     def _listed_sha256(url: str, checksums: str) -> str:
