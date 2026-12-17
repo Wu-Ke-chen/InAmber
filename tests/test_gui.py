@@ -357,7 +357,7 @@ class TestGui(unittest.TestCase):
         card = [w for w in dlg._content_container.winfo_children() if isinstance(w, gui.ctk.CTkFrame)][-1]
         about_rows = [w for w in card.winfo_children() if isinstance(w, gui.ctk.CTkFrame) and w.cget("height") != 1]
         self.check(len(about_rows) == 4, "About tab has 4 rows")
-        expected_about = [("版本", "1.0"), ("yt-dlp 引擎", "已就緒"), ("FFmpeg 轉檔器", "已就緒"), ("執行環境", "Linux")]
+        expected_about = [("版本", gui.__version__), ("yt-dlp 引擎", "已就緒"), ("FFmpeg 轉檔器", "已就緒"), ("執行環境", "Linux")]
         for idx, (exp_title, exp_badge) in enumerate(expected_about):
             r = about_rows[idx]
             left_frame, badge_label = r.winfo_children()[0], r.winfo_children()[1]

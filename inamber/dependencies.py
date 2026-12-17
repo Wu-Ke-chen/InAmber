@@ -1,4 +1,5 @@
 """Dependency checker: makes sure yt-dlp and ffmpeg exist (and Deno, where it is wanted), and updates yt-dlp."""
+import contextlib
 import glob
 import hashlib
 import logging
@@ -37,6 +38,10 @@ class EnvManager:
 
     def check_all(self, js_runtime: bool = False) -> bool:
         """True if yt-dlp and ffmpeg are there. *js_runtime*: also try to get Deno, for YouTube; its failure does not count."""
+        if Config.INSTALLED:
+            # An ffmpeg or deno installed meanwhile counts at once, and a batch that fell back to the yt-dlp on PATH
+            # does not keep it: the next one tries to fetch the program's own again.
+            Config.find_programs()
         yt_dlp_ok = self._ensure(Config.YT_DLP_EXE, "yt-dlp", self._download_yt_dlp)
         ffmpeg_ok = self._ensure(Config.FFMPEG_EXE, "ffmpeg", self._download_ffmpeg)
         if js_runtime and yt_dlp_ok and ffmpeg_ok:
@@ -52,9 +57,10 @@ class EnvManager:
         # Prevent 0-byte or corrupt files from passing the check. After _install() the program may be path.bin, and
         # path is the script that starts it: a .bin without that script is not an installation.
         program = path + BIN_SUFFIX if os.path.isfile(path + BIN_SUFFIX) else path
-        # Only a file we downloaded is judged by its size. The system's ffmpeg (see _use_system_ffmpeg) may be a wrapper
-        # script of a few lines, and a download to replace it would be written over the user's own file.
-        ours = os.path.dirname(path) == Config.BASE_PATH
+        # Only a file we downloaded is judged by its size. The system's ffmpeg (see _use_system_ffmpeg) or a program
+        # on PATH may be a wrapper script of a few lines, and a download to replace it would be written over the
+        # user's own file.
+        ours = Config.is_own(path)
         if os.path.isfile(path) and os.path.isfile(program) and (not ours or os.path.getsize(program) > 1024):
             if not os.access(path, os.X_OK):
                 try:
@@ -161,18 +167,53 @@ class EnvManager:
             os.chmod(tmp_path, 0o755)
             self._install(tmp_path, Config.YT_DLP_EXE, "--version")
             self._logger.info("✅ yt-dlp download complete")
-            return True
         except ShutdownRequested:
             raise                               # Stop or closing: not a failure, and nothing was installed
         except Exception as e:
             self._logger.error("❌ yt-dlp download failed: %s", e, exc_info=True)
-            self._logger.error("  Please download manually: %s", Config.YT_DLP_URL)
+            if Config.INSTALLED:
+                if self._use_path_yt_dlp():     # for this batch; the next one tries to fetch the program's own again
+                    return True
+                self._logger.error("  Save %s as %s and make it executable (chmod +x), or install yt-dlp so that it "
+                                   "is on PATH.", Config.YT_DLP_URL, Config.YT_DLP_EXE)    # a hidden folder: say where
+            else:
+                self._logger.error("  Please download manually: %s", Config.YT_DLP_URL)
             return False
         finally:
             try:
                 os.remove(tmp_path)
             except OSError:
                 pass
+        if Config.INSTALLED:
+            self._log_yt_dlp()
+        return True
+
+    def _use_path_yt_dlp(self) -> bool:
+        """Installed with pip, when the program's own yt-dlp cannot be fetched: the one on PATH, if there is one. It is
+        not updated (see update_yt_dlp), and may be too old for X and YouTube: the log says which one it is."""
+        found = Config.on_path("yt-dlp")
+        if not found or Config.is_own(found):          # our own on PATH is the one that could not be fetched
+            return False
+        Config.YT_DLP_EXE = found
+        self._log_yt_dlp()
+        return True
+
+    def _log_yt_dlp(self):
+        """Says which yt-dlp an installed program uses, its own or the one on PATH, and its version. Raises
+        ShutdownRequested."""
+        try:
+            result = ProcessManager.run([Config.YT_DLP_EXE, "--ignore-config", "--version"],
+                                        timeout=Config.TOOL_CHECK_TIMEOUT, stdout=subprocess.PIPE,
+                                        stderr=subprocess.DEVNULL, text=True)
+            version = result.stdout.strip() or "?"
+        except (OSError, subprocess.TimeoutExpired):
+            version = "?"
+        if Config.is_own(Config.YT_DLP_EXE):
+            self._logger.info("Using InAmber's own yt-dlp: %s (version %s). InAmber keeps it up to date.",
+                              Config.YT_DLP_EXE, version)
+        else:
+            self._logger.warning("Using the yt-dlp on PATH: %s (version %s). InAmber does not update it; keep it up to "
+                                 "date, X and YouTube change often.", Config.YT_DLP_EXE, version)
 
     def _use_system_ffmpeg(self) -> bool:
         """Falls back to an ffmpeg installed on the system."""
@@ -221,7 +262,11 @@ class EnvManager:
             self._logger.error("❌ ffmpeg download or extraction failed: %s", e, exc_info=True)
             if self._use_system_ffmpeg():           # e.g. offline
                 return True
-            self._logger.error("  Please download manually: https://ffmpeg.org/download.html")
+            if Config.INSTALLED:
+                self._logger.error("  Install ffmpeg so that it is on PATH (Debian, Ubuntu, Linux Mint: sudo apt "
+                                   "install ffmpeg), or save an ffmpeg program as %s.", Config.FFMPEG_EXE)
+            else:
+                self._logger.error("  Please download manually: https://ffmpeg.org/download.html")
             return False
         finally:
             for leftover in (tmp_exe, Config.FFMPEG_ARCHIVE):
@@ -248,6 +293,9 @@ class EnvManager:
         except Exception as e:
             # Not needed by any download to run: a warning, without the traceback of a failure.
             self._logger.warning("⚠️ Deno download failed (%s): YouTube may offer fewer formats.", e)
+            if Config.INSTALLED:
+                self._logger.warning("  Install Deno so that it is on PATH, or unpack the deno program from %s and "
+                                     "save it as %s.", Config.DENO_URL, Config.DENO_EXE)
             return False
         finally:
             for leftover in (tmp_exe, Config.DENO_ARCHIVE):
@@ -257,6 +305,13 @@ class EnvManager:
                     pass
 
     def update_yt_dlp(self):
+        if not Config.is_own(Config.YT_DLP_EXE):
+            # One on PATH, which a batch falls back to when the program's own cannot be fetched (_use_path_yt_dlp), is
+            # not ours to update: a package manager's copy refuses -U, and -U would move a copy of the user's own to the
+            # nightly builds.
+            with contextlib.suppress(ShutdownRequested):
+                self._log_yt_dlp()
+            return
         self._logger.info("Checking for yt-dlp updates...")
         if not os.path.isfile(Config.YT_DLP_EXE):
             self._logger.warning("Could not find %s, skipping update.", Config.YT_DLP_EXE)
@@ -276,8 +331,11 @@ class EnvManager:
         except subprocess.TimeoutExpired:
             self._logger.warning("yt-dlp update timed out, continuing execution.")
         except ShutdownRequested:
-            pass
+            return
         except OSError as e:
             # e.g. PermissionError: previously escaped and froze the GUI on "Checking Updates..."
             self._logger.warning("Cannot run %s (%s), skipping update.", Config.YT_DLP_EXE, e)
+        if Config.INSTALLED:                # which yt-dlp, and its version after the update (start.sh: as it was)
+            with contextlib.suppress(ShutdownRequested):
+                self._log_yt_dlp()
 
