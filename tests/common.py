@@ -1,5 +1,5 @@
 """
-Shared test infrastructure for X-Downloader.
+Shared test infrastructure for InAmber.
 
 Importing this module:
   * points HOME / XDG_CONFIG_HOME at a throw-away sandbox, so the tests can never read the
@@ -32,14 +32,14 @@ os.environ["HOME"] = SANDBOX_HOME
 os.environ["XDG_CONFIG_HOME"] = SANDBOX_CONFIG
 atexit.register(shutil.rmtree, SANDBOX, ignore_errors=True)
 
-# Imported only now: the sandbox above has to exist before any xdownloader module is loaded. What the test modules take
+# Imported only now: the sandbox above has to exist before any inamber module is loaded. What the test modules take
 # from here is re-exported.
-from xdownloader import sites
-from xdownloader.config import Config
-from xdownloader.cookies import BrowserCookieManager
-from xdownloader.dependencies import EnvManager
-from xdownloader.downloader import DownloaderCore, DownloadThread
-from xdownloader.system import (
+from inamber import sites
+from inamber.config import Config
+from inamber.cookies import BrowserCookieManager
+from inamber.dependencies import EnvManager
+from inamber.downloader import DownloaderCore, DownloadThread
+from inamber.system import (
     LockManager, ProcessManager, QueueManager, ShutdownRequested,
     atomic_write_lines, merge_unique, read_lines, setup_logger,
 )
@@ -52,7 +52,7 @@ __all__ = [
 ]
 
 # Without any handler Python prints WARNING+ records to stderr; those are expected here.
-logging.getLogger("XDownloader").addHandler(logging.NullHandler())
+logging.getLogger("inamber").addHandler(logging.NullHandler())
 
 REAL_YTDLP = os.path.join(PROJECT, "yt-dlp")
 
@@ -174,7 +174,7 @@ def force_close_app(app):
 
 
 def make_logger():
-    lg = logging.getLogger("XDownloaderTest")
+    lg = logging.getLogger("inamber_test")
     lg.handlers.clear()
     lg.addHandler(logging.NullHandler())
     lg.setLevel(logging.DEBUG)

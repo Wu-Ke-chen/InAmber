@@ -290,7 +290,7 @@ def rename_old_data_files(logger: logging.Logger):
 
 # --- setup_logger ---
 def setup_logger() -> logging.Logger:
-    logger = logging.getLogger("XDownloader")
+    logger = logging.getLogger("inamber")
     logger.setLevel(logging.DEBUG)
 
     if logger.handlers:

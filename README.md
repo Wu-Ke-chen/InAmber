@@ -1,11 +1,11 @@
-# X-Downloader
+# InAmber
 
-X-Downloader is a Linux desktop app that downloads videos in batches, at the highest available resolution, and saves
+InAmber is a Linux desktop app that downloads videos in batches, at the highest available resolution, and saves
 them as MP4 (or MKV) files. It was made for X (Twitter) posts, and it also downloads from every other site that
 [yt-dlp](https://github.com/yt-dlp/yt-dlp), which it is built on, supports: YouTube, Vimeo, Bilibili, TikTok, Reddit and
 [more than a thousand others](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md).
 
-![The X-Downloader main window with three URLs in the download queue](docs/images/main-window.png)
+![The InAmber main window with three URLs in the download queue](docs/images/main-window.png)
 
 The main window, top to bottom: the **Download Queue** (here with three example URLs) with its **Clear List** and
 **Settings** buttons, the **Download** button with a bar beside it, and the **Execution Log** with its **Expand** and
@@ -228,7 +228,7 @@ variables in it are expanded like in a shell; a folder picked with Browse is tak
 
 **Q: "Another instance is already running"?**
 
-Check for leftover processes of the program (`pgrep -af xdownloader`). A stale `downloader.lock` file alone does not
+Check for leftover processes of the program (`pgrep -af inamber`). A stale `downloader.lock` file alone does not
 block startup.
 
 **Q: "Cannot use the lock file" or "Cannot use the log file"?**
@@ -310,7 +310,7 @@ file in the project folder, and the next batch with a URL of another site fetche
 ```bash
 sh start.sh   # then read startup_error.log
 # or manually:
-.runtime/$(uname -m)/bin/python -m xdownloader
+.runtime/$(uname -m)/bin/python -m inamber
 ```
 
 The usual cause is a session without an X server: Tk needs X11 or XWayland (GNOME and KDE start XWayland by themselves;
@@ -344,8 +344,8 @@ is downloaded again in both directions, and both files stay.
 ## Project Structure
 
 ```
-X-Downloader/
-├── xdownloader/        # The program (python3 -m xdownloader); each module is described under Architecture
+InAmber/
+├── inamber/            # The program (python3 -m inamber); each module is described under Architecture
 │   ├── config.py
 │   ├── sites.py
 │   ├── file_utils.py
@@ -440,7 +440,7 @@ the bundle's CA list and Tcl/Tk paths that `bin/python` exports for itself (`sys
 Everything is logged to `download.log` (and the GUI log panel). Run the backend pieces directly, e.g.:
 
 ```bash
-.runtime/$(uname -m)/bin/python -c "from xdownloader.sites import normalize_url; print(normalize_url('https://x.com/u/status/1/video/1'))"
+.runtime/$(uname -m)/bin/python -c "from inamber.sites import normalize_url; print(normalize_url('https://x.com/u/status/1/video/1'))"
 ```
 
 ---
@@ -470,10 +470,10 @@ extension points above.
 
 Copyright (C) 2026 Wu-Ke-chen
 
-X-Downloader is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
+InAmber is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
 License as published by the Free Software Foundation, version 3 of the License.
 
-X-Downloader is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied
+InAmber is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied
 warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
 You should have received a copy of it in [LICENSE](LICENSE); if not, see <https://www.gnu.org/licenses/>.
 
@@ -484,7 +484,7 @@ keep theirs.
 
 ## Disclaimer
 
-X-Downloader is intended for personal, educational and technical-research use. That is a statement of intent, not a
+InAmber is intended for personal, educational and technical-research use. That is a statement of intent, not a
 condition of its license, which is the GNU GPL version 3 alone (see [License](#license)). This project has no official
 affiliation with X Corp. or with any other site it downloads from. X and Twitter are trademarks of X Corp. All media
 content downloaded through this tool remains the intellectual property of its respective creators and must not be used

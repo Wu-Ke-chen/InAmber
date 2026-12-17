@@ -1,4 +1,4 @@
-"""X-Downloader GUI: a dark-themed desktop application built with CustomTkinter."""
+"""InAmber GUI: a dark-themed desktop application built with CustomTkinter."""
 import logging
 import os
 import platform
@@ -907,7 +907,7 @@ class App(ctk.CTk):
 
         Theme.resolve_fonts()
 
-        self.title("X-Downloader")
+        self.title("InAmber")
         self.geometry(f"{self._WIDTH}x{self._HEIGHT}")
         self.minsize(680, 580)
         self._is_downloading = False
@@ -1154,7 +1154,7 @@ class App(ctk.CTk):
         frame.grid(row=0, column=0, padx=24, pady=(18, 6), sticky="ew")
 
         ctk.CTkLabel(
-            frame, text="X-Downloader",
+            frame, text="InAmber",
             font=Theme.font(20, bold=True), text_color=Theme.TEXT, anchor="w"
         ).pack(anchor="w")
 
@@ -1253,7 +1253,7 @@ class App(ctk.CTk):
         self._gui_handler.setLevel(logging.DEBUG)
         logger.addHandler(self._gui_handler)
         self._logger = logger
-        self._logger.info("X-Downloader GUI started.")
+        self._logger.info("InAmber GUI started.")
         self._logger.info("Download folder: %s", Config.DOWNLOAD_DIR)
         if Config.MISSING_DOWNLOAD_DIR:
             self._logger.warning("Saved download folder not found (drive not connected?): %s",

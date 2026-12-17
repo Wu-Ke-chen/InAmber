@@ -26,7 +26,7 @@ from common import (
 
 HAS_DISPLAY = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 if HAS_DISPLAY:
-    from xdownloader import gui
+    from inamber import gui
 
 
 def new_base():
@@ -35,7 +35,7 @@ def new_base():
     point_config_to(base)
     install_fake_tools()
     Config.RETRY_DELAY = 0
-    lg = logging.getLogger("XDownloader")
+    lg = logging.getLogger("inamber")
     for h in list(lg.handlers):
         lg.removeHandler(h)
         h.close()
@@ -79,7 +79,7 @@ GUI_CHILD = textwrap.dedent('''\
                 "echo $$ > " + base + "/ytdlp.pid\\n"
                 "exec sleep 60\\n# pad " + "x" * 2048 + "\\n")
     os.chmod(Config.YT_DLP_EXE, 0o755)
-    from xdownloader import gui
+    from inamber import gui
     app = gui.App()
     print("SIGINT:", "ignored" if signal.getsignal(signal.SIGINT) is signal.SIG_IGN else "handled", flush=True)
     def start():
@@ -147,7 +147,7 @@ class TestGui(unittest.TestCase):
         self.check("2 valid" in app._count_label.cget("text"), "duplicates counted once")
 
         # log records emitted from a worker thread arrive through the main-loop queue
-        threading.Thread(target=lambda: logging.getLogger("XDownloader").warning("from-worker-thread")).start()
+        threading.Thread(target=lambda: logging.getLogger("inamber").warning("from-worker-thread")).start()
         self.check(pump(app, lambda: "from-worker-thread" in app._log_box.get("1.0", "end"), 3),
                    "worker-thread log shown in log box")
 
@@ -156,7 +156,7 @@ class TestGui(unittest.TestCase):
         pump(app, timeout=0.3)
         win = app._log_window
         self.check(win is not None and win.winfo_exists(), "expanded log window opened")
-        logging.getLogger("XDownloader").info("mirrored-line")
+        logging.getLogger("inamber").info("mirrored-line")
         expanded = app._gui_handler.textboxes[-1]
         self.check(pump(app, lambda: "mirrored-line" in expanded.get("1.0", "end"), 3),
                    "expanded window receives logs")
@@ -182,7 +182,7 @@ class TestGui(unittest.TestCase):
 
         # Browse opens Tk's folder chooser over the settings window, at the current folder, and respects cancelling
         browsed_dir = os.path.join(base, "browsed_downloads")
-        with mock.patch("xdownloader.gui.filedialog.askdirectory", return_value=browsed_dir) as m_ask:
+        with mock.patch("inamber.gui.filedialog.askdirectory", return_value=browsed_dir) as m_ask:
             dlg._on_browse()
             self.check(m_ask.call_args.kwargs["parent"] is dlg
                        and m_ask.call_args.kwargs["initialdir"] == os.path.abspath(test_dir),
@@ -282,7 +282,7 @@ class TestGui(unittest.TestCase):
         self.app = app = gui.App()
         handler = app._gui_handler
         for i in range(handler.MAX_LINES + 300):
-            logging.getLogger("XDownloader").info("line-%d", i)
+            logging.getLogger("inamber").info("line-%d", i)
         pump(app, lambda: f"line-{handler.MAX_LINES + 299}" in app._log_box.get("1.0", "end"), 10)
         n_lines = int(float(app._log_box.index("end-1c")))
         self.check(n_lines <= handler.MAX_LINES, f"log box capped ({n_lines} lines)")
@@ -297,7 +297,7 @@ class TestGui(unittest.TestCase):
 
         new_base()
         self.app = app = gui.App()
-        logger = logging.getLogger("XDownloader")
+        logger = logging.getLogger("inamber")
         bad = (("an argument that cannot be printed", "bad: %s", (Unprintable(),)),
                ("fewer arguments than the message needs", "bad: %s %s", ("one",)))
         with mock.patch.object(logging.Handler, "handleError") as reported:     # logging's own report of such a record
@@ -319,7 +319,7 @@ class TestGui(unittest.TestCase):
         self.check(Config.LANGUAGE == "en", "default language is en")
         self.check(app._start_btn.cget("text") == "Download", "default start button in English")
         self.check(app._settings_btn.cget("text") == "Settings", "default settings button in English")
-        self.check("X-Downloader GUI started." in app._log_box.get("1.0", "end"), "default startup log in English")
+        self.check("InAmber GUI started." in app._log_box.get("1.0", "end"), "default startup log in English")
 
         # 2. Open Settings, adjust directory, retries, format, and switch language to Chinese
         app._on_settings()
@@ -348,7 +348,7 @@ class TestGui(unittest.TestCase):
 
         # 3. Execution log re-rendered existing logs & shows new logs in Chinese
         log_text = app._log_box.get("1.0", "end")
-        self.check("X-Downloader GUI 已啟動。" in log_text, "existing startup log translated to Chinese")
+        self.check("InAmber GUI 已啟動。" in log_text, "existing startup log translated to Chinese")
         self.check("介面語言已設定為：繁體中文" in log_text, "language change logged in Chinese")
 
         # Check About tab: verify subtitles are removed and row titles & badges are aligned
@@ -402,7 +402,7 @@ class TestGui(unittest.TestCase):
         self.check(Config.MAX_RETRIES == 5, "max_retries persisted after restart")
         self.check(Config.MERGE_FORMAT == "mkv", "merge_format persisted after restart")
         self.check(app2._start_btn.cget("text") == "開始下載", "reopened app button remains in Chinese")
-        self.check("X-Downloader GUI 已啟動。" in app2._log_box.get("1.0", "end"),
+        self.check("InAmber GUI 已啟動。" in app2._log_box.get("1.0", "end"),
                    "reopened app execution log starts in Chinese")
         app2._on_closing()
         self.app = None
@@ -413,7 +413,7 @@ class TestGui(unittest.TestCase):
         atomic_write_lines(Config.LIST_FILE, ["https://x.com/a/status/1"])
         os.chmod(Config.LIST_FILE, 0)
         self.addCleanup(os.chmod, Config.LIST_FILE, 0o644)
-        with self.assertLogs("XDownloader", "ERROR") as logs:
+        with self.assertLogs("inamber", "ERROR") as logs:
             self.app = gui.App()
         self.assertTrue(any("Failed to load initial list" in line for line in logs.output), logs.output)
         self.assertEqual(self.listbox_text(), "")
@@ -496,7 +496,7 @@ class TestStaleTempFilesOfTheOtherFiles(Base):
         return path
 
     def test_the_app_removes_them_at_startup_and_nothing_else(self):
-        from xdownloader import gui
+        from inamber import gui
         self.install_fake_tools()
         # The earlier names too: the app renames those files, so nothing else would remove what is left of them.
         names = ("download_queue.txt", ".processing.list", "failed_urls.txt", sites.X.cookies_name,
@@ -522,10 +522,10 @@ class TestAnUpdatedProjectKeepsItsQueue(Base):
         atomic_write_lines(self.old_queue, ["https://x.com/a/status/1"])
 
     def test_the_old_queue_is_in_the_window_after_the_update(self):
-        from xdownloader import gui
+        from inamber import gui
         old_failed = os.path.join(self.base, "failed_list.txt")
         atomic_write_lines(old_failed, ["https://x.com/b/status/2"])
-        with mock.patch("xdownloader.dependencies.EnvManager.update_yt_dlp"):
+        with mock.patch("inamber.dependencies.EnvManager.update_yt_dlp"):
             app = gui.App()
         self.addCleanup(close_app, app)
         self.assertEqual(app._listbox.get("1.0", "end-1c").split(), ["https://x.com/a/status/1"])
@@ -533,7 +533,7 @@ class TestAnUpdatedProjectKeepsItsQueue(Base):
         self.assertFalse(os.path.exists(self.old_queue) or os.path.exists(old_failed))
 
     def test_nothing_is_renamed_while_another_instance_runs(self):
-        from xdownloader import gui
+        from inamber import gui
         holder = LockManager(self.log)                     # an earlier version uses the same lock file
         self.assertTrue(holder.acquire())
         self.addCleanup(holder.release)
@@ -552,7 +552,7 @@ class TestMessageBoxFitsItsText(Base):
     def setUp(self):
         super().setUp()
         import customtkinter as ctk
-        from xdownloader import gui
+        from inamber import gui
         self.ctk, self.gui = ctk, gui
         self.install_fake_tools()
         self.app = gui.App()
@@ -566,7 +566,7 @@ class TestMessageBoxFitsItsText(Base):
         return box
 
     def test_the_buttons_stay_inside_the_window_for_a_long_message(self):
-        from xdownloader.translations import t
+        from inamber.translations import t
         box = self.box(t("msg_dir_bad_name", path=self.LONG_PATH))
         buttons = next(w for w in box.winfo_children() if isinstance(w, self.ctk.CTkFrame))
         self.assertGreaterEqual(buttons.winfo_height(), buttons.winfo_reqheight())          # not cut off
@@ -580,7 +580,7 @@ class TestMessageBoxFitsItsText(Base):
     def test_a_message_taller_than_the_screen_keeps_its_buttons_on_it(self):
         # A folder path of thousands of characters (typed or pasted, longer than Linux allows) made the error box 1850 px
         # tall, its buttons below the bottom of a 1080 px screen. Such a message now scrolls in a box that fits.
-        from xdownloader.translations import t
+        from inamber.translations import t
         path = "/" + "/".join(["a-folder-name-that-is-rather-long"] * 150)               # about 5000 characters
         message = t("msg_dir_create_failed", error=OSError(36, "File name too long", path))
         box = self.box(message)
@@ -595,7 +595,7 @@ class TestMessageBoxFitsItsText(Base):
     def test_a_message_of_100_kb_does_not_end_the_program(self):
         # The URL list pasted into the folder field by mistake: the error quoted it all, and a window that tall made X
         # refuse it ("BadAlloc"), which ended the program.
-        from xdownloader.translations import t
+        from inamber.translations import t
         message = t("msg_dir_create_failed", error=OSError(36, "File name too long", "x" * 100_000))
         box = self.box(message)
         self.assertLessEqual(box.winfo_rooty() + box.winfo_height(), box.winfo_screenheight())
@@ -610,7 +610,7 @@ class TestStopButton(Base):
         write_fake_ytdlp(BY_HOST)
         ProcessManager.clear_cancel()
         self.addCleanup(ProcessManager.clear_cancel)
-        from xdownloader import gui
+        from inamber import gui
         self.gui = gui
 
     def pump(self, app, cond, timeout=10):
@@ -623,7 +623,7 @@ class TestStopButton(Base):
         return cond()
 
     def test_download_button_turns_into_stop(self):
-        with mock.patch("xdownloader.dependencies.EnvManager.update_yt_dlp"):
+        with mock.patch("inamber.dependencies.EnvManager.update_yt_dlp"):
             app = self.gui.App()
         try:
             self.assertTrue(self.pump(app, lambda: not app._updating))
@@ -654,8 +654,8 @@ class TestLinesThatAreNotUrlsStayInTheList(Base):
     def setUp(self):
         super().setUp()
         self.install_fake_tools()
-        from xdownloader import gui
-        with mock.patch("xdownloader.dependencies.EnvManager.update_yt_dlp"):
+        from inamber import gui
+        with mock.patch("inamber.dependencies.EnvManager.update_yt_dlp"):
             self.app = gui.App()
         self.addCleanup(close_app, self.app, confirm=False)
         self.pump(lambda: not self.app._updating)
@@ -700,8 +700,8 @@ class TestUrlsOfOtherSites(Base):
     def setUp(self):
         super().setUp()
         self.install_fake_tools()
-        from xdownloader import gui
-        with mock.patch("xdownloader.dependencies.EnvManager.update_yt_dlp"):
+        from inamber import gui
+        with mock.patch("inamber.dependencies.EnvManager.update_yt_dlp"):
             self.app = gui.App()
         self.addCleanup(close_app, self.app, confirm=False)
         deadline = time.time() + 15
@@ -733,8 +733,8 @@ class TestPastingOverTheQueue(Base):
     def setUp(self):
         super().setUp()
         self.install_fake_tools()
-        from xdownloader import gui
-        with mock.patch("xdownloader.dependencies.EnvManager.update_yt_dlp"):
+        from inamber import gui
+        with mock.patch("inamber.dependencies.EnvManager.update_yt_dlp"):
             self.app = gui.App()
         self.addCleanup(close_app, self.app, confirm=False)
         self.box = self.app._listbox
@@ -785,10 +785,10 @@ class TestTheStartupLogCountsOnlyUrls(Base):
 
     def start_with(self, *saved):
         """An app that starts with *saved* as the lines of its list, and the "Loaded" lines of its log panel."""
-        from xdownloader import gui
+        from inamber import gui
         self.install_fake_tools()
         atomic_write_lines(Config.LIST_FILE, list(saved))
-        with mock.patch("xdownloader.dependencies.EnvManager.update_yt_dlp"):
+        with mock.patch("inamber.dependencies.EnvManager.update_yt_dlp"):
             app = gui.App()
         self.addCleanup(close_app, app)
         app._gui_handler.drain()                           # what the start logged is in the panel now
@@ -818,7 +818,7 @@ class TestWindowDuringTheStartupUpdate(Base):
         if not os.environ.get("DISPLAY"):
             self.skipTest("No DISPLAY available for GUI testing.")
         import customtkinter as ctk
-        from xdownloader import gui
+        from inamber import gui
         self.ctk = ctk
         self.gui = gui
 
@@ -834,7 +834,7 @@ class TestWindowDuringTheStartupUpdate(Base):
             update_started.set()
             release_update.wait(timeout=5)
 
-        with mock.patch("xdownloader.dependencies.EnvManager.update_yt_dlp", side_effect=mock_update, autospec=True):
+        with mock.patch("inamber.dependencies.EnvManager.update_yt_dlp", side_effect=mock_update, autospec=True):
             app = self.gui.App()
             try:
                 # Wait for update thread to enter mock_update

@@ -64,7 +64,7 @@ class TestLauncher(unittest.TestCase):
         self.make_bundle()
         result = self.launch()
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertEqual(self.started(), [f"{self.project}|-m xdownloader"])
+        self.assertEqual(self.started(), [f"{self.project}|-m inamber"])
         self.assertTrue(os.path.isfile(os.path.join(self.unpacked, "bin", "python")))
 
     def test_later_launches_reuse_the_unpacked_runtime(self):
@@ -116,10 +116,10 @@ class TestLauncher(unittest.TestCase):
         self.assertEqual(self.started(), [])
 
     def test_a_colon_in_the_folder_path_is_explained(self):
-        # --library-path is a colon-separated list, so "a:b/X-Downloader" splits in two and the bundled Python cannot
+        # --library-path is a colon-separated list, so "a:b/InAmber" splits in two and the bundled Python cannot
         # find its libraries (measured on Alpine: "libm.so.6: cannot open shared object file").
         self.make_bundle()
-        moved = os.path.join(tempfile.mkdtemp(prefix="a:b_", dir=SANDBOX), "X-Downloader")
+        moved = os.path.join(tempfile.mkdtemp(prefix="a:b_", dir=SANDBOX), "InAmber")
         shutil.move(self.project, moved)
         self.project = moved
         result = self.launch()
@@ -138,7 +138,7 @@ class TestLauncher(unittest.TestCase):
         self.add_tool("python3", '#!/bin/sh\n[ "$1" = -c ] && exit 0\necho "$(pwd)|$*" >> started.log\nexec sleep 3\n')
         result = self.launch()
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertEqual(self.started(), [f"{self.project}|-m xdownloader"])
+        self.assertEqual(self.started(), [f"{self.project}|-m inamber"])
 
     def test_a_cpu_without_bundle_or_python_says_what_is_needed(self):
         result = self.launch()
@@ -233,7 +233,7 @@ class TestLauncher(unittest.TestCase):
                     check=False,
                 )
                 self.assertEqual(result.returncode, 0, result.stdout)
-                self.assertEqual(self.started(), [f"{self.project}|{self.unpacked}|-m xdownloader"])
+                self.assertEqual(self.started(), [f"{self.project}|{self.unpacked}|-m inamber"])
                 self.assertEqual(os.listdir(os.path.join(decoy, name)), [])
 
 

@@ -17,8 +17,8 @@ from common import (
     BY_HOST, Base, BrowserCookieManager, Config, DownloadThread, DownloaderCore, EnvManager, PROJECT, ProcessManager,
     REAL_YTDLP, ShutdownRequested, atomic_write_lines, cookies_path, read_lines, sites, write_fake_ytdlp,
 )
-from xdownloader import downloader
-from xdownloader.system import CancelRequested
+from inamber import downloader
+from inamber.system import CancelRequested
 
 
 class FakeToolsBase(Base):
@@ -603,7 +603,7 @@ class TestMaxAttemptsMeaning(FakeToolsBase):
         self.assertEqual(self.attempts_for(3, fails_before_success=2), (True, 3))
 
     def test_the_texts_say_what_the_number_means_in_both_languages(self):
-        from xdownloader import translations
+        from inamber import translations
         for lang, label_word, first_try_word in (("en", "Attempts", "first try"), ("zh_TW", "嘗試", "含第一次")):
             self.assertIn(label_word, translations.TRANSLATIONS[lang]["label_max_retries"], lang)
             self.assertIn(first_try_word, translations.TRANSLATIONS[lang]["desc_max_retries"], lang)
@@ -743,9 +743,9 @@ class TestFailedListIsWrittenLikeEveryOtherFile(FakeToolsBase):
         child = textwrap.dedent(f"""\
             import os, signal, sys
             sys.path.insert(0, {PROJECT!r})
-            from xdownloader import file_utils
-            from xdownloader.config import Config
-            from xdownloader.downloader import DownloadThread
+            from inamber import file_utils
+            from inamber.config import Config
+            from inamber.downloader import DownloadThread
             Config.FAILED_FILE = {Config.FAILED_FILE!r}
             Config.LIST_FILE = {Config.LIST_FILE!r}
             file_utils.os.replace = lambda *args: os.kill(os.getpid(), signal.SIGKILL)
@@ -842,7 +842,7 @@ class TestFailedListUnwritable(BatchBase):
 
     def test_url_is_named_in_the_log(self):
         os.mkdir(Config.FAILED_FILE)                              # reading it, like replacing it -> IsADirectoryError
-        with self.assertLogs("XDownloader", level="ERROR") as logs:
+        with self.assertLogs("inamber", level="ERROR") as logs:
             self.run_batch(["https://x.com/gone/status/9"])
         self.assertTrue(any("failed_urls.txt" in line and "https://x.com/gone/status/9" in line
                             for line in logs.output), logs.output)

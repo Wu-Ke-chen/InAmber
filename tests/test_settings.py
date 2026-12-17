@@ -24,7 +24,7 @@ from common import (
 
 HAS_DISPLAY = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 if HAS_DISPLAY:
-    from xdownloader import gui
+    from inamber import gui
 
 
 def new_base():
@@ -32,7 +32,7 @@ def new_base():
     point_config_to(base)
     install_fake_tools()
     Config.RETRY_DELAY = 0
-    lg = logging.getLogger("XDownloader")
+    lg = logging.getLogger("inamber")
     for h in list(lg.handlers):
         lg.removeHandler(h)
         h.close()
@@ -205,7 +205,7 @@ class TestTheBrowserForOtherSites(unittest.TestCase):
                 self.assertEqual(json.load(f)["other_sites_browser"], saved)
 
         app._is_downloading = True
-        with mock.patch("xdownloader.gui.CustomMessageBox.show", autospec=True,
+        with mock.patch("inamber.gui.CustomMessageBox.show", autospec=True,
                         side_effect=lambda s: (s.destroy(), True)[1]) as m_box:
             dlg._browser_opt.set("Off")
             dlg._on_other_sites_browser_change("Off")
@@ -300,7 +300,7 @@ class TestSettingsGuiComprehensive(unittest.TestCase):
         app._is_downloading = True
 
         blocked_path = os.path.join(self.base, "should_be_blocked")
-        with mock.patch("xdownloader.gui.CustomMessageBox.show", autospec=True, side_effect=lambda s: (s.destroy(), True)[1]) as m_box:
+        with mock.patch("inamber.gui.CustomMessageBox.show", autospec=True, side_effect=lambda s: (s.destroy(), True)[1]) as m_box:
             dlg2._apply_dir(blocked_path)
             self.assertTrue(m_box.called)
             self.assertEqual(Config.DOWNLOAD_DIR, os.path.abspath(pending_path))
@@ -370,7 +370,7 @@ class TestSettingsGuiComprehensive(unittest.TestCase):
 
         # Busy protection during download (also restores option menu displayed values)
         app._is_downloading = True
-        with mock.patch("xdownloader.gui.CustomMessageBox.show", autospec=True, side_effect=lambda s: (s.destroy(), True)[1]) as m_box:
+        with mock.patch("inamber.gui.CustomMessageBox.show", autospec=True, side_effect=lambda s: (s.destroy(), True)[1]) as m_box:
             dlg._retry_opt.set("3")
             dlg._on_retry_change("3")
             self.assertTrue(m_box.called)
@@ -386,7 +386,7 @@ class TestSettingsGuiComprehensive(unittest.TestCase):
         # Also check General tab _dir_entry restoration on busy rejection and no duplicate popup on close
         dlg._show_tab("General")
         pump(app, timeout=0.05)
-        with mock.patch("xdownloader.gui.CustomMessageBox.show", autospec=True, side_effect=lambda s: (s.destroy(), True)[1]) as m_box2:
+        with mock.patch("inamber.gui.CustomMessageBox.show", autospec=True, side_effect=lambda s: (s.destroy(), True)[1]) as m_box2:
             dlg._dir_entry.delete(0, "end")
             dlg._dir_entry.insert(0, os.path.join(self.base, "dirty_while_busy"))
             dlg._on_save()
@@ -423,7 +423,7 @@ class TestSettingsGuiComprehensive(unittest.TestCase):
         dlg._dir_entry.delete(0, "end")
         dlg._dir_entry.insert(0, f"   {expected_rel}   ")
         app._is_downloading = True
-        with mock.patch("xdownloader.gui.CustomMessageBox.show", autospec=True) as m_busy:
+        with mock.patch("inamber.gui.CustomMessageBox.show", autospec=True) as m_busy:
             dlg._on_focus_out()
             self.assertFalse(m_busy.called)
             self.assertEqual(dlg._dir_entry.get(), expected_rel)
@@ -435,7 +435,7 @@ class TestSettingsGuiComprehensive(unittest.TestCase):
             f.write("not a dir")
         impossible_dir = os.path.join(blocker_file, "sub")
 
-        with mock.patch("xdownloader.gui.CustomMessageBox.show", autospec=True, side_effect=lambda s: (s.destroy(), True)[1]) as m_err:
+        with mock.patch("inamber.gui.CustomMessageBox.show", autospec=True, side_effect=lambda s: (s.destroy(), True)[1]) as m_err:
             dlg._dir_entry.delete(0, "end")
             dlg._dir_entry.insert(0, impossible_dir)
             dlg._on_save()
@@ -452,7 +452,7 @@ class TestSettingsGuiComprehensive(unittest.TestCase):
         open_target = os.path.join(self.base, "open_btn_dir")
         dlg._dir_entry.delete(0, "end")
         dlg._dir_entry.insert(0, open_target)
-        with mock.patch("xdownloader.gui.subprocess.Popen") as m_popen:
+        with mock.patch("inamber.gui.subprocess.Popen") as m_popen:
             dlg._on_open_folder()
             self.assertEqual(Config.DOWNLOAD_DIR, open_target)
             self.assertTrue(os.path.isdir(open_target))
@@ -461,8 +461,8 @@ class TestSettingsGuiComprehensive(unittest.TestCase):
 
         # 5. Browse button while downloading is rejected immediately without opening chooser
         app._is_downloading = True
-        with mock.patch("xdownloader.gui.CustomMessageBox.show", autospec=True, side_effect=lambda s: (s.destroy(), True)[1]) as m_busy2, \
-             mock.patch("xdownloader.gui.filedialog.askdirectory") as m_ask:
+        with mock.patch("inamber.gui.CustomMessageBox.show", autospec=True, side_effect=lambda s: (s.destroy(), True)[1]) as m_busy2, \
+             mock.patch("inamber.gui.filedialog.askdirectory") as m_ask:
             dlg._on_browse()
             self.assertEqual(m_busy2.call_count, 1)
             self.assertFalse(m_ask.called)
@@ -605,8 +605,8 @@ class TestSettingsSaveFailure(Base):
 
     @unittest.skipUnless(HAS_DISPLAY, "needs a display")
     def test_the_settings_dialog_shows_it(self):
-        from xdownloader import gui
-        from xdownloader.translations import t
+        from inamber import gui
+        from inamber.translations import t
         self.install_fake_tools()
         app = gui.App()
         self.addCleanup(close_app, app)
@@ -614,7 +614,7 @@ class TestSettingsSaveFailure(Base):
         dialog = app._settings_window
         target = tempfile.mkdtemp(prefix="target_", dir=SANDBOX)
         with mock.patch.object(Config, "save_settings", return_value=False), \
-                self.assertLogs("XDownloader", "ERROR") as logs:
+                self.assertLogs("inamber", "ERROR") as logs:
             dialog._apply_dir(target)
         self.assertEqual(dialog._status_lbl.cget("text"), t("status_save_failed"))
         self.assertIn("Cannot save", logs.output[0])
@@ -638,8 +638,8 @@ class TestStaleSettingsTempFiles(Base):
         child = textwrap.dedent(f"""\
             import os, signal, sys
             sys.path.insert(0, {PROJECT!r})
-            from xdownloader import file_utils
-            from xdownloader.config import Config
+            from inamber import file_utils
+            from inamber.config import Config
             Config.SETTINGS_FILE = {Config.SETTINGS_FILE!r}
             file_utils.os.replace = lambda *args: os.kill(os.getpid(), signal.SIGKILL)
             Config.save_settings()
@@ -719,7 +719,7 @@ class TestMaxAttemptsSavedByHand(Base):
         with open(Config.SETTINGS_FILE, "w", encoding="utf-8") as f:
             json.dump({"max_retries": 4}, f)
         self.install_fake_tools()
-        with mock.patch("xdownloader.dependencies.EnvManager.update_yt_dlp"):
+        with mock.patch("inamber.dependencies.EnvManager.update_yt_dlp"):
             app = gui.App()
         self.addCleanup(lambda: app._on_closing(confirm=False))
         app._on_settings()

@@ -1,14 +1,14 @@
-"""The layering of xdownloader/: a module may only import modules of strictly lower layers."""
+"""The layering of inamber/: a module may only import modules of strictly lower layers."""
 # Dynamic imports (importlib, __import__) are not checked.
-# Neither is a submodule reached as an attribute after `import xdownloader[.<module>]` (xdownloader.gui.x).
-# The sources are only parsed. There is no `from common import ...` either, because common imports xdownloader: an
+# Neither is a submodule reached as an attribute after `import inamber[.<module>]` (inamber.gui.x).
+# The sources are only parsed. There is no `from common import ...` either, because common imports inamber: an
 # upward import that closes a cycle would then break the loading of this file, before the test could name that import.
 import ast
 import tempfile
 import unittest
 from pathlib import Path
 
-PKG_DIR = Path(__file__).resolve().parents[1] / "xdownloader"
+PKG_DIR = Path(__file__).resolve().parents[1] / "inamber"
 
 # __init__ is -1: every module may import it and it may import none, because importing any submodule runs it first.
 LAYERS = {
@@ -27,13 +27,13 @@ LAYERS = {
 
 
 def imported_modules(node, pkg_dir):
-    """The xdownloader modules an import statement names; the package itself counts as "__init__"."""
+    """The inamber modules an import statement names; the package itself counts as "__init__"."""
     if isinstance(node, ast.Import):
         dotted = [alias.name.split(".") for alias in node.names]
-        return [parts[1] if len(parts) > 1 else "__init__" for parts in dotted if parts[0] == "xdownloader"]
+        return [parts[1] if len(parts) > 1 else "__init__" for parts in dotted if parts[0] == "inamber"]
     parts = node.module.split(".") if node.module else []
     if node.level == 0:
-        if parts[0] != "xdownloader":
+        if parts[0] != "inamber":
             return []
         parts = parts[1:]
     if parts:
@@ -100,9 +100,9 @@ class TestLayering(unittest.TestCase):
     def test_each_form_of_import_is_judged_by_layer(self):
         # ({module: source} to write, problems expected). "from <package> import m" only means module m if m.py exists.
         cases = [
-            ({"file_utils": "import xdownloader.gui"}, 1),
-            ({"file_utils": "from xdownloader import gui", "gui": ""}, 1),
-            ({"file_utils": "from xdownloader.gui import x"}, 1),
+            ({"file_utils": "import inamber.gui"}, 1),
+            ({"file_utils": "from inamber import gui", "gui": ""}, 1),
+            ({"file_utils": "from inamber.gui import x"}, 1),
             ({"file_utils": "from . import gui as g", "gui": ""}, 1),
             ({"file_utils": "from .gui import x"}, 1),
             ({"file_utils": "def f():\n    from . import gui", "gui": ""}, 1),
@@ -110,7 +110,7 @@ class TestLayering(unittest.TestCase):
             ({"sites": "from . import system", "system": ""}, 1),   # the same layer
             ({"gui": "from . import config", "config": ""}, 0),     # downward
             ({"file_utils": "from . import __version__"}, 0),           # a name from __init__, not a module
-            ({"file_utils": "import xdownloader"}, 0),
+            ({"file_utils": "import inamber"}, 0),
             ({"file_utils": "import os"}, 0),
         ]
         for files, expected in cases:

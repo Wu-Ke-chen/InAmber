@@ -6,7 +6,7 @@ from .file_utils import atomic_write_text, remove_stale_temp_files
 
 
 class Config:
-    # Project root (the directory that contains the `xdownloader` package).
+    # Project root (the directory that contains the `inamber` package).
     BASE_PATH = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     DOWNLOAD_DIR = BASE_PATH
     # The saved download folder when it did not exist at startup (e.g. a USB drive not plugged in).

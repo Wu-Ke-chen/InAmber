@@ -14,7 +14,7 @@ from unittest import mock
 from common import (
     Base, BrowserCookieManager, Config, DownloadThread, DownloaderCore, REAL_YTDLP, SANDBOX, close_app, sites,
 )
-from xdownloader import file_utils
+from inamber import file_utils
 
 HAS_DISPLAY = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 NOT_ROOT = unittest.skipIf(os.geteuid() == 0, "root ignores file permissions")
@@ -126,7 +126,7 @@ class TestUnusableFolderStopsTheBatch(Base):
         self.assertFalse(os.path.exists(Config.FAILED_FILE))        # not recorded as failures
 
     def test_the_log_says_why(self):
-        with self.assertLogs("XDownloader", "ERROR") as logs:
+        with self.assertLogs("inamber", "ERROR") as logs:
             self.run_batch(["https://x.com/u/status/1?ok"])
         self.assertTrue(any("Cannot use the download folder" in line for line in logs.output), logs.output)
 
@@ -158,7 +158,7 @@ class TestPermissionErrorsAreNotRetried(Base):
 class TestSettingsPageRejectsUnusableFolders(Base):
     def setUp(self):
         super().setUp()
-        from xdownloader import gui
+        from inamber import gui
         self.gui = gui
         self.install_fake_tools()
         self.app = gui.App()
@@ -298,7 +298,7 @@ class TestSettingsPageRejectsUnusableFolders(Base):
 
     def test_losing_focus_does_not_create_a_folder(self):
         # Half-typed paths (or an Alt+Tab) used to create an empty folder and save it as the download folder.
-        from xdownloader.translations import t
+        from inamber.translations import t
         before = Config.DOWNLOAD_DIR
         target = os.path.join(self.base, "half typed, then Alt+Tab")
         self.dialog._dir_entry.delete(0, "end")
@@ -388,7 +388,7 @@ class TestEditingTheFolderField(Base):
 
     def setUp(self):
         super().setUp()
-        from xdownloader import gui
+        from inamber import gui
         self.install_fake_tools()
         patcher = mock.patch.object(gui, "CustomMessageBox")             # a message must fail the test, not wait
         self.message_box = patcher.start()
@@ -508,10 +508,10 @@ class TestTemporarilyMissingDownloadFolder(Base):
 
     @unittest.skipUnless(HAS_DISPLAY, "needs a display")
     def test_the_app_warns_and_an_explicit_choice_replaces_it(self):
-        from xdownloader import gui
+        from inamber import gui
         self.write_settings(self.USB)
         self.install_fake_tools()
-        with self.assertLogs("XDownloader", "WARNING") as logs:
+        with self.assertLogs("inamber", "WARNING") as logs:
             app = gui.App()
         self.addCleanup(close_app, app)
         self.assertTrue(any("Saved download folder not found" in line for line in logs.output))
@@ -530,7 +530,7 @@ class TestChosenFolderIsTakenExactly(Base):
 
     def setUp(self):
         super().setUp()
-        from xdownloader import gui
+        from inamber import gui
         self.gui = gui
         self.install_fake_tools()
         self.app = gui.App()
@@ -545,7 +545,7 @@ class TestChosenFolderIsTakenExactly(Base):
         return box
 
     def test_a_folder_whose_name_ends_with_a_space_is_refused_not_replaced(self):
-        from xdownloader.translations import t
+        from inamber.translations import t
         chosen = os.path.join(self.base, "videos ")
         os.mkdir(chosen)
         before = Config.DOWNLOAD_DIR

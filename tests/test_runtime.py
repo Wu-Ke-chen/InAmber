@@ -50,7 +50,7 @@ class TestBundledRuntime(unittest.TestCase):
         # the loader falls back to the system folders. So look at what is really mapped.
         mapped = self.run_code(
             "import json\n"
-            "import xdownloader.gui\n"
+            "import inamber.gui\n"
             "print(json.dumps(sorted({l.split(None, 5)[-1].strip() for l in open('/proc/self/maps') if '.so' in l})))\n"
         )
         foreign = [path for path in mapped if not path.startswith(self.root)]

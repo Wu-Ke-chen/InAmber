@@ -287,7 +287,7 @@ class TestASiteWithoutALoginCookieIsNotLookedUp(Base):
 
     def test_no_browser_is_looked_at_and_nothing_is_changed(self):
         m = BrowserCookieManager(self.log, self.GUEST)
-        with mock.patch("xdownloader.cookies.sqlite3.connect", wraps=sqlite3.connect) as connect:
+        with mock.patch("inamber.cookies.sqlite3.connect", wraps=sqlite3.connect) as connect:
             self.assertTrue(m.ensure_cookies())
             self.assertEqual(m.get_cookie_args(), [])
             with m.cookie_args() as args:
@@ -332,7 +332,7 @@ class TestTheBrowserChosenForOtherSites(Base):
         prof = make_firefox_profile(self.firefox, "new.default", [("sid", "NEW", ".video.example")])
         self.probe_prints("Extracted 3 cookies from firefox")
         with mock.patch.object(Config, "OTHER_SITES_BROWSER", "firefox"), \
-                mock.patch("xdownloader.cookies.sqlite3.connect", wraps=sqlite3.connect) as connect:
+                mock.patch("inamber.cookies.sqlite3.connect", wraps=sqlite3.connect) as connect:
             m = BrowserCookieManager(self.log, sites.GENERIC)
             self.assertTrue(m.ensure_cookies())
             with m.cookie_args() as args:             # a run gets it as it is: no copy of Firefox's database
@@ -385,7 +385,7 @@ class TestCookieSnapshotsLeaveNothingBehind(Base):
 
     def test_the_copy_is_made_in_memory_for_this_user_only(self):
         # $XDG_RUNTIME_DIR: a tmpfs only its user can enter, emptied at logout; never the disk or the project folder.
-        with mock.patch("xdownloader.cookies.sqlite3.connect", wraps=sqlite3.connect) as connect:
+        with mock.patch("inamber.cookies.sqlite3.connect", wraps=sqlite3.connect) as connect:
             self.assertEqual(self.query(), [(0,)])
         self.assertTrue(connect.call_args[0][0].startswith(self.run_dir + os.sep), connect.call_args)
         self.assertEqual(os.listdir(self.run_dir), [])

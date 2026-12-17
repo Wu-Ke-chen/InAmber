@@ -85,7 +85,7 @@ class TestScanner(unittest.TestCase):
         "a long hex that is no token": ("README.md", "sha256: " + "cd34" * 16),
         "long digits in a tweet URL": ("tests/t.py", "https://x.com/user/status/" + "9" * 40),
         "tab separated text": ("data.tsv", TAB.join(["name", "size", "date"])),
-        "a source file with cookies in its name": ("xdownloader/cookies.py", "def export_cookies(self): pass"),
+        "a source file with cookies in its name": ("inamber/cookies.py", "def export_cookies(self): pass"),
     }
 
     def test_a_login_is_refused_whatever_the_file_is_called(self):
@@ -464,13 +464,13 @@ class TestGitignoreIsAnAllowList(unittest.TestCase):
     UNKNOWN = (
         "x.com_cookies.txt", "www.x.com_cookies.txt", "my-cookies.txt", "cookies.json", "cookies.sqlite",
         ".env", "token.txt", "session.json", "notes.txt", "clip.mov", "screenshot.png", ".claude/settings.local.json",
-        "tests/dump.json", "tests/x.com_cookies.txt", "xdownloader/session.json", "tools/leak.txt",
+        "tests/dump.json", "tests/x.com_cookies.txt", "inamber/session.json", "tools/leak.txt",
         "bundled-runtime/cookies.txt", "docs/notes.txt", "docs/screenshot.png", "docs/images/cookies.json",
         "docs/images/clip.mov", "docs/images/sub/x.png",
     )
     # New files of the kinds the project already has must keep working without touching .gitignore.
     ALLOWED = (
-        "tests/test_new.py", "xdownloader/new_module.py", "tools/new-tool.sh", "tools/githooks/pre-commit",
+        "tests/test_new.py", "inamber/new_module.py", "tools/new-tool.sh", "tools/githooks/pre-commit",
         "bundled-runtime/linux-riscv64.tar.gz", "LICENSE", "CONTRIBUTING.md", "docs/images/new-shot.png",
     )
 

@@ -47,9 +47,9 @@
 /tools/githooks/*
 !/tools/githooks/pre-*
 
-!/xdownloader/
-/xdownloader/*
-!/xdownloader/*.py
+!/inamber/
+/inamber/*
+!/inamber/*.py
 
 # Publish: the agent rules stay in the private development repo. These two lines keep them out of "git add" when a local copy is recreated.
 /AGENTS.md

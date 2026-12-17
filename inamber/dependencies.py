@@ -79,7 +79,7 @@ class EnvManager:
         """
         try:
             digest = hashlib.sha256()
-            req = urllib.request.Request(url, headers={"User-Agent": "X-Downloader"})
+            req = urllib.request.Request(url, headers={"User-Agent": "InAmber"})
             with urllib.request.urlopen(req, timeout=Config.HTTP_TIMEOUT) as resp, \
                     open(dest, 'wb') as out:
                 # read1(): whatever has arrived, instead of waiting for a full MiB, so that Stop is noticed at once.
@@ -110,7 +110,7 @@ class EnvManager:
         A release published between the two requests makes them disagree: that download fails, the next one works.
         """
         folder, name = url.rsplit("/", 1)
-        req = urllib.request.Request(f"{folder}/{checksums}", headers={"User-Agent": "X-Downloader"})
+        req = urllib.request.Request(f"{folder}/{checksums}", headers={"User-Agent": "InAmber"})
         with urllib.request.urlopen(req, timeout=Config.HTTP_TIMEOUT) as resp:
             text = resp.read(1024 * 1024).decode("utf-8", "replace")      # a few KiB; never read without a limit
         for line in text.splitlines():

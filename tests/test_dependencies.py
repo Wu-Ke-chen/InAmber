@@ -145,7 +145,7 @@ class TestSystemFfmpegFallback(Base):
 
     def test_still_fails_cleanly_without_any_ffmpeg(self):
         Config.FFMPEG_URL = ""
-        with mock.patch("xdownloader.dependencies.shutil.which", return_value=None):
+        with mock.patch("inamber.dependencies.shutil.which", return_value=None):
             self.assertFalse(EnvManager(self.log).check_all())
 
 
@@ -157,7 +157,7 @@ class TestProgramWithoutItsLauncher(Base):
 
     def setUp(self):
         super().setUp()
-        from xdownloader.dependencies import BIN_SUFFIX
+        from inamber.dependencies import BIN_SUFFIX
         self.exe = os.path.join(self.base, "yt-dlp")
         with open(self.exe + BIN_SUFFIX, "wb") as f:
             f.write(b"x" * 4096)
@@ -184,7 +184,7 @@ class TestDownloadUrlPerCpu(unittest.TestCase):
 
     def url_on(self, cpu: str) -> str:
         code = (f"import platform\nplatform.machine = lambda: {cpu!r}\n"
-                "from xdownloader.config import Config\nprint(Config.YT_DLP_URL)\n")
+                "from inamber.config import Config\nprint(Config.YT_DLP_URL)\n")
         return subprocess.run([sys.executable, "-c", code], cwd=PROJECT, stdout=subprocess.PIPE, text=True,
                               check=True).stdout.strip()
 
@@ -267,7 +267,7 @@ class TestDownloadedToolsMatchTheirChecksums(Base):
             tar.addfile(entry, io.BytesIO(self.PROGRAM))
         archive = buf.getvalue()
         name = "ffmpeg-master-latest-linux64-gpl.tar.xz"
-        with mock.patch("xdownloader.dependencies.shutil.which", return_value=None):  # no system ffmpeg to fall back on
+        with mock.patch("inamber.dependencies.shutil.which", return_value=None):  # no system ffmpeg to fall back on
             for listed, installed in ((b"another build", False), (archive, True)):
                 Config.FFMPEG_URL = self.serve({f"/latest/{name}": archive,
                                                 "/latest/checksums.sha256": self.checksums(name, listed)}) + f"/latest/{name}"
@@ -289,7 +289,7 @@ class TestDownloadedToolsMatchTheirChecksums(Base):
         name = "ffmpeg-master-latest-linux64-gpl.tar.xz"
         Config.FFMPEG_URL = self.serve({f"/latest/{name}": archive,
                                         "/latest/checksums.sha256": self.checksums(name, archive)}) + f"/latest/{name}"
-        with mock.patch("xdownloader.dependencies.shutil.which", return_value=None):  # no system ffmpeg to fall back on
+        with mock.patch("inamber.dependencies.shutil.which", return_value=None):  # no system ffmpeg to fall back on
             self.assertTrue(EnvManager(self.log)._download_ffmpeg())
         with open(Config.FFMPEG_EXE, "rb") as f:
             self.assertEqual(f.read(), self.PROGRAM)
@@ -467,7 +467,7 @@ class TestStopWhileTheToolsAreFetched(Base):
         pending, done = [], threading.Event()
         thread = DownloadThread(urls, lambda p: (pending.extend(p), done.set()))
         self.addCleanup(thread.join, 15)
-        with self.assertLogs("XDownloader", "DEBUG") as logs:
+        with self.assertLogs("inamber", "DEBUG") as logs:
             thread.start()
             time.sleep(1)
             stopped = time.time()

@@ -189,7 +189,7 @@ class DownloadThread(threading.Thread):
         super().__init__(daemon=True)
         self.urls = urls
         self._on_finish = on_finish
-        self._logger = logging.getLogger("XDownloader")
+        self._logger = logging.getLogger("inamber")
         try:
             self._stale_list: set[str] = set(read_lines(Config.LIST_FILE))
         except OSError:

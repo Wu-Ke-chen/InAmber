@@ -16,7 +16,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "dlg_error": "Error",
         "dlg_warning": "Warning",
         "dlg_startup_failed": "Startup Failed",
-        "msg_already_running": "Another instance of X-Downloader is already running.",
+        "msg_already_running": "Another instance of InAmber is already running.",
         "msg_lock_failed": "Cannot use the lock file (check its owner and permissions):\n{error}",
         "msg_log_failed": "Cannot use the log file (check its owner and permissions):\n{error}",
         "msg_dir_change_busy": "Cannot change the download folder while downloads are in progress.",
@@ -88,7 +88,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "dlg_error": "錯誤",
         "dlg_warning": "警告",
         "dlg_startup_failed": "啟動失敗",
-        "msg_already_running": "另一個 X-Downloader 實例已在執行中。",
+        "msg_already_running": "另一個 InAmber 實例已在執行中。",
         "msg_lock_failed": "無法使用鎖定檔（請檢查檔案擁有者與權限）：\n{error}",
         "msg_log_failed": "無法使用日誌檔（請檢查檔案擁有者與權限）：\n{error}",
         "msg_dir_change_busy": "下載進行中，無法變更下載資料夾。",
@@ -155,7 +155,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
 
 LOG_TRANSLATIONS_ZH: dict[str, str] = {
     # gui.py
-    "X-Downloader GUI started.": "X-Downloader GUI 已啟動。",
+    "InAmber GUI started.": "InAmber GUI 已啟動。",
     "Download folder: %s": "下載資料夾：%s",
     "Saved download folder not found (drive not connected?): %s": "找不到已儲存的下載資料夾（磁碟未連接？）：%s",
     "Download folder set to: %s": "下載資料夾已設定為：%s",

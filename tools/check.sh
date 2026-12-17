@@ -73,11 +73,11 @@ if [ "$status" -eq 124 ]; then echo "tests timed out after $limit s"; fi
 if ! python3 -m pyflakes --version >/dev/null 2>&1; then
     echo "pyflakes is not available; install it: sudo apt install python3-pyflakes"
     lint=n/a
-elif report=$(python3 -m pyflakes xdownloader tests 2>&1); then
+elif report=$(python3 -m pyflakes inamber tests 2>&1); then
     lint=0
 else
     printf '%s\n' "$report"
-    lint=$(printf '%s\n' "$report" | grep -c -E '^(xdownloader|tests)/[^:]+:[0-9]+:')    # one such line each
+    lint=$(printf '%s\n' "$report" | grep -c -E '^(inamber|tests)/[^:]+:[0-9]+:')    # one such line each
     [ "$lint" -gt 0 ] || lint=1    # a failure that names no line still counts
 fi
 

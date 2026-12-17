@@ -7,15 +7,15 @@ import unittest
 from unittest import mock
 
 from common import PROJECT, Config, sites
-from xdownloader import translations
+from inamber import translations
 
 LOG_LEVELS = {"debug", "info", "warning", "error", "critical", "exception"}
 RAW_OUTPUT = {"  yt-dlp: %s", "   %s"}      # yt-dlp's own output / a line whose argument is translated separately
 
 
 def package_calls():
-    """Every ast.Call in xdownloader/*.py."""
-    for path in sorted(glob.glob(os.path.join(PROJECT, "xdownloader", "*.py"))):
+    """Every ast.Call in inamber/*.py."""
+    for path in sorted(glob.glob(os.path.join(PROJECT, "inamber", "*.py"))):
         with open(path, encoding="utf-8") as f:
             yield from (n for n in ast.walk(ast.parse(f.read())) if isinstance(n, ast.Call))
 
@@ -40,7 +40,7 @@ def string_constants():
     """Every string literal of the package outside translations.py: searched too, the tables would hold each of their
     own keys, and no change in the source could be noticed."""
     consts = set()
-    for path in glob.glob(os.path.join(PROJECT, "xdownloader", "*.py")):
+    for path in glob.glob(os.path.join(PROJECT, "inamber", "*.py")):
         if os.path.samefile(path, translations.__file__):
             continue
         with open(path, encoding="utf-8") as f:

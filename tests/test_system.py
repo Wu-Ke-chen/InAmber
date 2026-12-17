@@ -19,7 +19,7 @@ from common import (
     Base, Config, LockManager, PROJECT, ProcessManager, QueueManager, REAL_YTDLP, ShutdownRequested,
     atomic_write_lines, process_alive, read_lines, setup_logger, write_fake_ytdlp,
 )
-from xdownloader.system import host_env, rename_old_data_files
+from inamber.system import host_env, rename_old_data_files
 
 
 HAS_DISPLAY = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
@@ -185,7 +185,7 @@ class TestFiles(Base):
             fds, lock = "/proc/self/fd", os.path.realpath(Config.LOCK_FILE)
             return [fd for fd in os.listdir(fds) if os.path.realpath(os.path.join(fds, fd)) == lock]
 
-        with mock.patch("xdownloader.system.fcntl.flock", side_effect=RuntimeError):
+        with mock.patch("inamber.system.fcntl.flock", side_effect=RuntimeError):
             try:
                 LockManager(self.log).acquire()
             except RuntimeError:
@@ -197,7 +197,7 @@ class TestFiles(Base):
     def test_lock_across_processes(self):
         a = LockManager(self.log)
         self.assertTrue(a.acquire())
-        code = (f"import sys; sys.path.insert(0, {PROJECT!r}); import logging; from xdownloader.config import Config; from xdownloader.system import LockManager;"
+        code = (f"import sys; sys.path.insert(0, {PROJECT!r}); import logging; from inamber.config import Config; from inamber.system import LockManager;"
                 f"Config.LOCK_FILE={Config.LOCK_FILE!r};"
                 "sys.exit(0 if LockManager(logging.getLogger('t')).acquire() else 3)")
         r = subprocess.run([sys.executable, "-c", code], check=False)
@@ -207,7 +207,7 @@ class TestFiles(Base):
         self.assertEqual(r.returncode, 0)
 
     def test_logger_rotating(self):
-        lg = logging.getLogger("XDownloader")
+        lg = logging.getLogger("inamber")
         for h in list(lg.handlers):
             lg.removeHandler(h)
             h.close()                   # one left by an earlier test may hold an open log file
@@ -296,7 +296,7 @@ class TestOldLogName(Base):
 
     def setUp(self):
         super().setUp()
-        logger = logging.getLogger("XDownloader")
+        logger = logging.getLogger("inamber")
         saved = list(logger.handlers)
         for handler in saved:                       # setup_logger() leaves a logger that already has handlers alone
             logger.removeHandler(handler)
@@ -453,8 +453,8 @@ class TestUnusableLockFile(Base):
 
     @unittest.skipUnless(HAS_DISPLAY, "needs a display")
     def test_the_app_explains_it(self):
-        from xdownloader import gui
-        from xdownloader.translations import t
+        from inamber import gui
+        from inamber.translations import t
         error = PermissionError(13, "Permission denied", Config.LOCK_FILE)
         with mock.patch.object(gui.LockManager, "acquire", side_effect=error), \
                 mock.patch.object(gui, "CustomMessageBox") as box, self.assertRaises(SystemExit) as exit_:
@@ -470,8 +470,8 @@ class TestUnusableLogFile(Base):
     startup_error.log. Like an unusable lock file it is now explained in a dialog."""
 
     def test_the_app_explains_it(self):
-        from xdownloader import gui
-        from xdownloader.translations import t
+        from inamber import gui
+        from inamber.translations import t
         error = PermissionError(13, "Permission denied", Config.LOG_FILE)
         with mock.patch.object(gui, "setup_logger", side_effect=error), \
                 mock.patch.object(gui, "CustomMessageBox") as box, self.assertRaises(SystemExit) as exit_:
@@ -482,8 +482,8 @@ class TestUnusableLogFile(Base):
     @unittest.skipIf(os.geteuid() == 0, "root ignores file permissions")
     def test_a_log_file_that_really_cannot_be_written(self):
         import logging
-        from xdownloader import gui
-        logger = logging.getLogger("XDownloader")
+        from inamber import gui
+        logger = logging.getLogger("inamber")
         saved = list(logger.handlers)
         for handler in saved:                       # setup_logger() leaves a logger that already has handlers alone
             logger.removeHandler(handler)
@@ -547,7 +547,7 @@ class TestHostProgramsGetTheHostsEnvironment(Base):
         self.assertIn("SSL_CERT_FILE=/etc/ssl/company-ca.pem", out.splitlines())
 
     def test_the_file_manager_does_not_inherit_them(self):
-        from xdownloader import gui
+        from inamber import gui
         self.fake_host_program("xdg-open")
         gui.SettingsDialog._on_open_folder(mock.Mock())             # the "Open" button of the download folder
         deadline = time.time() + 10
@@ -602,7 +602,7 @@ class TestOrphanSweep(Base):
     def test_a_proc_that_cannot_be_listed_does_not_stop_the_start(self):
         # Without /proc (a sandbox, a minimal chroot) there is nothing to find. App() calls this at startup, and
         # remove_leftover_tmpdirs() next to it already treats its folder that way.
-        with mock.patch("xdownloader.system.os.scandir", side_effect=FileNotFoundError):
+        with mock.patch("inamber.system.os.scandir", side_effect=FileNotFoundError):
             self.assertEqual(ProcessManager.kill_orphans(Config.YT_DLP_EXE), 0)
 
 
