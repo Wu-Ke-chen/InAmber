@@ -38,7 +38,7 @@ class Site:
     login_cookie: str                      # cookie whose presence proves "logged in"
     required_cookies: tuple[str, ...]      # cookies a cookies file must contain to be useful
     probe_url: str                         # cheap URL used to test cookie extraction
-    cookies_name: str                      # this site's cookies file in BASE_PATH (one per site)
+    cookies_name: str                      # this site's cookies file in the project folder (one per site)
     # group(1) = the URL to keep, the rest is stripped. A URL of the site that it does not match (a profile page, the
     # home page) is not one the site can download, so it does not count. None: every URL with a prefix counts.
     canonical_url: re.Pattern | None = None

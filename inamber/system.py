@@ -126,8 +126,8 @@ class ProcessManager:
 
     @staticmethod
     def tmpdir_prefix() -> str:
-        """Prefix of the temporary folders of our children; the key of BASE_PATH lets a start clean up its own
-        leftovers only (see remove_leftover_tmpdirs), never those of a copy of the program running elsewhere."""
+        """Prefix of the temporary folders of our children; the key of the project folder lets a start clean up its
+        own leftovers only (see remove_leftover_tmpdirs), never those of a copy of the program running elsewhere."""
         return f"xdl-run-{hashlib.sha1(Config.BASE_PATH.encode('utf-8', 'surrogateescape')).hexdigest()[:10]}-"
 
     @classmethod
@@ -213,15 +213,13 @@ class ProcessManager:
             cls._active_procs.clear()
 
     @classmethod
-    def kill_orphans(cls, *exes: str, by_tmpdir: bool = False) -> int:
+    def kill_orphans(cls, *exes: str) -> int:
         """Ends the process groups an earlier instance left behind when it died without kill_all()
         (SIGKILL, out-of-memory, crash): a surviving yt-dlp would write the same .part file as the new run.
 
         Our children are session leaders (start_new_session), so their session id equals their pid. A program
         shows up as argv[0], as argv[1] when a script runs through its interpreter, and as argv[3] when it runs
         through a dynamic loader (`ld.so --library-path DIR program`, see dependencies.py): look at all of argv.
-        *by_tmpdir*: also require the temporary folder _own_tmpdir() gave each of our children. For a program on PATH
-        (installed with pip, see Config.find_programs), which another application may run in a session of its own too.
         Call only while holding the single-instance lock. Returns the number of groups ended; 0 without /proc (a
         sandbox, a minimal chroot): there is nothing to find, and the program still has to start.
         """
@@ -241,22 +239,9 @@ class ProcessManager:
                     session = int(f.read().rsplit(")", 1)[1].split()[3])
             except (OSError, ValueError, IndexError):
                 continue
-            if session == pid and any(a.decode(errors="replace") in exes for a in argv) \
-                    and (not by_tmpdir or cls._has_our_tmpdir(pid)):
+            if session == pid and any(a.decode(errors="replace") in exes for a in argv):
                 groups.append(pid)
         return cls._end_groups(groups)
-
-    @classmethod
-    def _has_our_tmpdir(cls, pid: int) -> bool:
-        """Whether *pid* started with a TMPDIR that _own_tmpdir() made: its name begins with tmpdir_prefix()."""
-        try:
-            with open(f"/proc/{pid}/environ", "rb") as f:
-                variables = f.read().split(b"\0")
-        except OSError:
-            return False
-        prefix = cls.tmpdir_prefix().encode()
-        return any(v.startswith(b"TMPDIR=") and os.path.basename(v[len(b"TMPDIR="):]).startswith(prefix)
-                   for v in variables)
 
 # --- File helpers ---
 

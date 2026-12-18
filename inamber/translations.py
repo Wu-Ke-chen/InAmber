@@ -181,9 +181,6 @@ LOG_TRANSLATIONS_ZH: dict[str, str] = {
     "✅ yt-dlp download complete": "✅ yt-dlp 下載完成",
     "❌ yt-dlp download failed: %s": "❌ yt-dlp 下載失敗：%s",
     "  Please download manually: %s": "  請手動下載：%s",
-    "  Save %s as %s and make it executable (chmod +x), or install yt-dlp so that it is on PATH.": (
-        "  請把 %s 存成 %s 並設為可執行（chmod +x），或安裝 yt-dlp 並讓它在 PATH 上。"
-    ),
     "❌ Cannot auto-download FFmpeg for this architecture (%s). Please install ffmpeg with your system's package manager.": (
         "❌ 無法為此系統架構（%s）自動下載 FFmpeg，請用系統的套件管理工具安裝 ffmpeg。"
     ),
@@ -193,23 +190,11 @@ LOG_TRANSLATIONS_ZH: dict[str, str] = {
     "✅ Using the system ffmpeg: %s": "✅ 改用系統的 ffmpeg：%s",
     "❌ ffmpeg download or extraction failed: %s": "❌ ffmpeg 下載或解壓縮失敗：%s",
     "  Please download manually: https://ffmpeg.org/download.html": "  請手動下載：https://ffmpeg.org/download.html",
-    "  Install ffmpeg so that it is on PATH (Debian, Ubuntu, Linux Mint: sudo apt install ffmpeg), or save an ffmpeg "
-    "program as %s.": (
-        "  請安裝 ffmpeg 並讓它在 PATH 上（Debian、Ubuntu、Linux Mint：sudo apt install ffmpeg），或把 ffmpeg 程式存成 %s。"
-    ),
     "⚠️ No Deno build for this architecture (%s): YouTube may offer fewer formats.": (
         "⚠️ 此系統架構（%s）沒有 Deno 可用：YouTube 可能缺少部分畫質。"
     ),
     "✅ Deno download complete": "✅ Deno 下載完成",
     "⚠️ Deno download failed (%s): YouTube may offer fewer formats.": "⚠️ Deno 下載失敗（%s）：YouTube 可能缺少部分畫質。",
-    "  Install Deno so that it is on PATH, or unpack the deno program from %s and save it as %s.": (
-        "  請安裝 Deno 並讓它在 PATH 上，或從 %s 解出 deno 程式並存成 %s。"
-    ),
-    "Using the yt-dlp on PATH: %s (version %s). InAmber does not update it; keep it up to date, X and YouTube change "
-    "often.": "使用 PATH 上的 yt-dlp：%s（版本 %s）。InAmber 不會更新它，請自行保持最新：X 和 YouTube 經常變動。",
-    "Using InAmber's own yt-dlp: %s (version %s). InAmber keeps it up to date.": (
-        "使用 InAmber 自己管理的 yt-dlp：%s（版本 %s），由 InAmber 自動更新。"
-    ),
     "Checking for yt-dlp updates...": "正在檢查 yt-dlp 更新...",
     "Could not find %s, skipping update.": "找不到 %s，略過更新。",
     "✅ yt-dlp update check complete": "✅ yt-dlp 更新檢查完成",

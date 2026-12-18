@@ -92,7 +92,7 @@ class DownloaderCore:
             "-o", Config.OUTPUT_TEMPLATE,
             "--merge-output-format", Config.MERGE_FORMAT,
             "--remux-video", Config.MERGE_FORMAT,
-            "--ffmpeg-location", os.path.dirname(Config.FFMPEG_EXE),   # BASE_PATH, or one on PATH (dependencies.py)
+            "--ffmpeg-location", os.path.dirname(Config.FFMPEG_EXE),   # project dir, or the system's (dependencies.py)
         ])
         # YouTube needs a JavaScript runtime, and yt-dlp does not look in the project folder for one. Not for X: its
         # command line stays as it was, also with a yt-dlp too old to know the option.

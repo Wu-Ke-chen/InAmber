@@ -599,16 +599,6 @@ class TestOrphanSweep(Base):
         self.assertEqual(ProcessManager.kill_orphans(Config.YT_DLP_EXE), 0)
         self.assertTrue(process_alive(manual.pid))
 
-    def test_a_program_on_path_is_ended_only_where_we_started_it(self):
-        # Installed with pip, yt-dlp may be the one on PATH, which another application can run in a session of its own
-        # too. Ours carry the temporary folder ProcessManager.run() gives each child.
-        stranger = self.spawn(start_new_session=True, env=dict(os.environ, TMPDIR=self.base))
-        ours = tempfile.mkdtemp(prefix=ProcessManager.tmpdir_prefix(), dir=self.base)
-        orphan = self.spawn(start_new_session=True, env=dict(os.environ, TMPDIR=ours))
-        self.assertEqual(ProcessManager.kill_orphans(Config.YT_DLP_EXE, by_tmpdir=True), 1)
-        self.assertLess(orphan.wait(5), 0)
-        self.assertTrue(process_alive(stranger.pid))
-
     def test_a_proc_that_cannot_be_listed_does_not_stop_the_start(self):
         # Without /proc (a sandbox, a minimal chroot) there is nothing to find. App() calls this at startup, and
         # remove_leftover_tmpdirs() next to it already treats its folder that way.

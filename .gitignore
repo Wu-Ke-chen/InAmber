@@ -54,4 +54,3 @@
 # Publish: the agent rules stay in the private development repo. These two lines keep them out of "git add" when a local copy is recreated.
 /AGENTS.md
 /CLAUDE.md
-!/pyproject.toml

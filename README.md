@@ -5,7 +5,7 @@ them as MP4 (or MKV) files. It was made for X (Twitter) posts, and it also downl
 [yt-dlp](https://github.com/yt-dlp/yt-dlp), which it is built on, supports: YouTube, Vimeo, Bilibili, TikTok, Reddit and
 [more than a thousand others](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md).
 
-![The InAmber main window with three URLs in the download queue](https://raw.githubusercontent.com/Wu-Ke-chen/InAmber/main/docs/images/main-window.png)
+![The InAmber main window with three URLs in the download queue](docs/images/main-window.png)
 
 The main window, top to bottom: the **Download Queue** (here with three example URLs) with its **Clear List** and
 **Settings** buttons, the **Download** button with a bar beside it, and the **Execution Log** with its **Expand** and
@@ -64,42 +64,6 @@ On aarch64 the bundle has only been run under emulation, up to the main window.
 
 ---
 
-## Installing with pip
-
-InAmber can also be installed from PyPI with `pip install inamber`. It then runs on the system's Python instead of the
-bundled runtime, so tkinter, which pip cannot install, has to come from the system first; Debian, Ubuntu and Linux Mint
-also refuse `pip install` outside a virtual environment:
-
-```bash
-sudo apt install python3-tk python3-venv      # Fedora: python3-tkinter; Arch: tk
-python3 -m venv ~/.venvs/inamber
-~/.venvs/inamber/bin/pip install inamber
-~/.venvs/inamber/bin/inamber                  # starts the program
-```
-
-[pipx](https://pipx.pypa.io/) does the same in one step: `pipx install inamber`, then `inamber`. Without tkinter, the
-`inamber` command says which package to install.
-
-An installed InAmber keeps nothing in the folder pip put it in. Where this README says "the project folder", it uses:
-
-- `~/.local/share/inamber/` for `yt-dlp`, `ffmpeg`, `deno`, `cookies.txt` (see [Step 1](#step-1-log-into-x-cookies)),
-  `download.log`, `download_queue.txt` and `failed_urls.txt`. Only you can open the folder.
-- `~/.config/inamber/settings.json` for the settings.
-- Your Downloads folder for the videos: the one your desktop names in `~/.config/user-dirs.dirs` (`~/下載` on a desktop
-  in Traditional Chinese), else `~/Downloads`, until you [choose another one](#choosing-another-download-folder). A
-  relative path typed there starts at your home folder.
-
-`$XDG_DATA_HOME` and `$XDG_CONFIG_HOME` take the place of `~/.local/share` and `~/.config` when they are set.
-
-An `ffmpeg` or `deno` already on your `PATH` is used instead of a download, and is looked for again before every batch.
-`yt-dlp` is always InAmber's own: fetched into `~/.local/share/inamber/` with the first batch and updated at every
-start, since X and YouTube change often and the `yt-dlp` of a distribution package is often too old for them. Only when
-it cannot be fetched does a batch use a `yt-dlp` on your `PATH`, which InAmber does not update; the next batch tries to
-fetch its own again. The log says which `yt-dlp` is used, and its version. When one of the three is missing and cannot
-be fetched, the log says where to put it by hand.
-
----
-
 ## Usage
 
 ### Step 1: Log into X (cookies)
@@ -123,8 +87,7 @@ The downloader finds the browser profile that holds the login automatically (Fir
 
 Such an extension can read your browser's cookies, that is, your logins: install one only if you trust it.
 
-Export the file, name it `cookies.txt`, and place it in the project root (installed with pip: in
-`~/.local/share/inamber/`). Then remove the extension again.
+Export the file, name it `cookies.txt`, and place it in the project root. Then remove the extension again.
 
 **Other sites** (YouTube, Instagram, ...): public videos need no login. For a video that needs an account, log into the
 site in your browser, then choose that browser under **Settings → Advanced → Browser for Other Sites**. Every
@@ -160,8 +123,8 @@ in `startup_error.log`.
 
 ### Step 4: View results
 
-- **Success**: Videos saved in the download folder (the project root, or your Downloads folder when installed with
-  pip, unless you [choose another one](#choosing-another-download-folder)) as `Uploader_Title_ID.mp4`, or `.mkv` if you
+- **Success**: Videos saved in the download folder (the project root unless you
+  [choose another one](#choosing-another-download-folder)) as `Uploader_Title_ID.mp4`, or `.mkv` if you
   [picked that container](#using-the-window) (the ID keeps names unique; where yt-dlp only has a file name to go by,
   as for a direct video link or a page it has no extractor for, an 8-character tag of the URL is added to the ID; for a
   site that names no uploader, the name starts with `[]_`).
@@ -197,17 +160,16 @@ Settings window (changes take effect at once and are saved to `settings.json`):
 - **Advanced → Browser for Other Sites**: **Off** (default: a guest) or the browser whose login the sites other than X
   use, see [Step 1](#step-1-log-into-x-cookies).
 - **About**: the version, and the state of **yt-dlp Engine** and **FFmpeg Converter**: **Ready** means the `yt-dlp` or
-  `ffmpeg` file is in the project folder (installed with pip: in `~/.local/share/inamber/`, or an `ffmpeg` on `PATH`),
-  **Missing** that it is not (both are missing until the first download).
+  `ffmpeg` file is in the project folder, **Missing** that it is not (both are missing until the first download).
 - A Settings window that is still open when a download starts refuses changes to **Save Location**, **Max Attempts**,
   **Container Format** and **Browser for Other Sites** with a notice; **Language** can still be changed.
 
-![Settings window, General tab: Save Location and Language](https://raw.githubusercontent.com/Wu-Ke-chen/InAmber/main/docs/images/settings-general.png)
+![Settings window, General tab: Save Location and Language](docs/images/settings-general.png)
 
 The **General** tab: **Save Location** with its path box and the **Browse**, **Open** and **Default** buttons, and
 **Language** as a drop-down list. The sidebar on the left lists **General**, **Advanced** and **About**.
 
-![Settings window, Advanced tab: Max Attempts and Container Format](https://raw.githubusercontent.com/Wu-Ke-chen/InAmber/main/docs/images/settings-advanced.png)
+![Settings window, Advanced tab: Max Attempts and Container Format](docs/images/settings-advanced.png)
 
 The **Advanced** tab: **Max Attempts** and **Container Format**, each a drop-down list. (The screenshot predates the
 third one below them, **Browser for Other Sites**.)
@@ -397,7 +359,6 @@ InAmber/
 ├── bundled-runtime/    # The bundled Python and Tk, one archive per CPU (see bundled-runtime/README.md)
 ├── tools/              # build-runtime.sh rebuilds those archives; check-secrets.sh and githooks/ keep logins out of Git
 ├── requirements.txt    # Python packages that go into the bundled runtime
-├── pyproject.toml      # The package for PyPI (python3 -m build writes it to dist/; only inamber/ goes in)
 ├── .gitignore          # An allow-list: only the listed kinds of file can be added to Git
 ├── tests/              # Offline test suite (backend + GUI), see "Testing"
 ├── docs/               # The screenshots shown in this README (docs/images/)

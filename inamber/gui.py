@@ -767,9 +767,7 @@ class SettingsDialog(_Dialog):
         curr = (self._dir_entry.get().strip() if _alive(self._dir_entry) else "") or Config.DOWNLOAD_DIR
         initial = Config.resolve_path(curr)
         if not os.path.isdir(initial):
-            initial = Config.DEFAULT_DOWNLOAD_DIR       # the project folder; installed with pip, the Downloads folder
-            if not os.path.isdir(initial):              # which a pip install has not made yet
-                initial = os.path.expanduser("~")
+            initial = Config.BASE_PATH
         self._browsing = True
         self.after(0, self._lock_chooser_field)          # runs in the chooser's own event loop, once it is made
         try:
@@ -794,7 +792,7 @@ class SettingsDialog(_Dialog):
             pass                                # no such chooser (another Tk): it is left as it is
 
     def _on_reset(self):
-        self._apply_dir(Config.DEFAULT_DOWNLOAD_DIR, exact=True)
+        self._apply_dir(Config.BASE_PATH, exact=True)
 
     def _on_open_folder(self):
         if not self._commit_pending_dir():
@@ -928,7 +926,6 @@ class App(ctk.CTk):
 
         self._build_layout()
         try:
-            Config.make_base_folder()       # installed with pip: ~/.local/share/inamber, made at the first start
             self._init_logger()
         except OSError as e:        # the log file cannot be opened: e.g. left by a run with sudo, like the lock file
             CustomMessageBox(self, t("dlg_startup_failed"), t("msg_log_failed", error=e)).show()
@@ -948,11 +945,6 @@ class App(ctk.CTk):
 
         # We hold the lock, so no other instance runs: a yt-dlp still alive is an orphan of one that was killed.
         orphans = ProcessManager.kill_orphans(Config.YT_DLP_EXE, Config.YT_DLP_EXE + BIN_SUFFIX)
-        # Installed with pip, that run may have fallen back to the yt-dlp on PATH (EnvManager), which other programs may
-        # be running too: only those we started count there.
-        fallback = Config.on_path("yt-dlp") if Config.INSTALLED else None
-        if fallback:
-            orphans += ProcessManager.kill_orphans(fallback, by_tmpdir=True)
         if orphans:
             self._logger.warning("Stopped %d leftover yt-dlp process group(s) from an earlier run.", orphans)
         ProcessManager.remove_leftover_tmpdirs()         # what the children of that run left in the temporary folder

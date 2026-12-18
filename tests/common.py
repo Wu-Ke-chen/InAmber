@@ -88,11 +88,8 @@ def write_fake_ytdlp(body: str):
 
 
 def point_config_to(base):
-    """Redirects every path in Config to *base* (a project folder's layout) and disables real network downloads."""
-    Config.INSTALLED = False
+    """Redirects every path in Config to *base* and disables real network downloads."""
     Config.BASE_PATH = base
-    Config.CONFIG_PATH = base
-    Config.DEFAULT_DOWNLOAD_DIR = base
     Config.DOWNLOAD_DIR = base
     Config.MISSING_DOWNLOAD_DIR = None
     Config.YT_DLP_EXE = os.path.join(base, "yt-dlp")
