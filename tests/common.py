@@ -110,7 +110,9 @@ def point_config_to(base):
     Config.MAX_RETRIES = 3
     Config.MERGE_FORMAT = "mp4"
     Config.LANGUAGE = "en"
+    Config.STYLE = "dark"           # the default would ask the desktop the tests run on
     Config.OTHER_SITES_BROWSER = ""
+    Config.CHOOSER_SCRIPT = ""      # the chooser of the desktop would open a window of the machine the tests run on
 
 
 def cookies_path():
@@ -135,8 +137,9 @@ def git_ignores(path: str) -> bool | None:
 
 
 def reset_shutdown():
-    """ProcessManager remembers kill_all() for the whole process; clear it between tests."""
+    """ProcessManager remembers kill_all() and a Stop (cancel()) for the whole process; clear both between tests."""
     ProcessManager._shutdown.clear()
+    ProcessManager.clear_cancel()
 
 
 def process_alive(pid):

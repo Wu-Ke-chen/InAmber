@@ -15,6 +15,8 @@ class Config:
 
     YT_DLP_EXE = os.path.join(BASE_PATH, "yt-dlp")
     FFMPEG_EXE = os.path.join(BASE_PATH, "ffmpeg")
+    # The program "Browse" runs for the folder chooser of the desktop; "": Tk's own chooser right away.
+    CHOOSER_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chooser.py")
 
     LIST_FILE       = os.path.join(BASE_PATH, "download_queue.txt")
     FAILED_FILE     = os.path.join(BASE_PATH, "failed_urls.txt")
@@ -53,6 +55,9 @@ class Config:
     SUPPORTED_FORMATS: tuple[str, ...] = ("mp4", "mkv")
     LANGUAGE        = "en"
     SUPPORTED_LANGUAGES: tuple[str, ...] = ("en", "zh_TW")
+    # How the window looks. "default" goes with the desktop (system.desktop_prefers_light) and is else the dark one.
+    STYLE           = "default"
+    SUPPORTED_STYLES: tuple[str, ...] = ("default", "light", "dark")
 
     # Errors that retrying cannot fix (site-specific ones live in Site.non_retryable)
     NON_RETRYABLE_PATTERNS: tuple[str, ...] = (
@@ -150,6 +155,9 @@ class Config:
                 lang = data.get("language")
                 if isinstance(lang, str) and lang in cls.SUPPORTED_LANGUAGES:
                     cls.LANGUAGE = lang
+                style = data.get("style")
+                if isinstance(style, str) and style in cls.SUPPORTED_STYLES:
+                    cls.STYLE = style
                 browser = data.get("other_sites_browser")
                 if isinstance(browser, str) and (browser == "" or browser in cls.SUPPORTED_BROWSERS):
                     cls.OTHER_SITES_BROWSER = browser
@@ -169,6 +177,7 @@ class Config:
             "max_retries": cls.MAX_RETRIES,
             "merge_format": cls.MERGE_FORMAT,
             "language": cls.LANGUAGE,
+            "style": cls.STYLE,
             "other_sites_browser": cls.OTHER_SITES_BROWSER,
         }
         try:

@@ -44,7 +44,7 @@ class EnvManager:
                 self._ensure(Config.DENO_EXE, "deno", self._download_deno)
             else:                   # said once, not "Missing or corrupted deno" with every batch
                 self._logger.warning(
-                    "⚠️ No Deno build for this architecture (%s): YouTube may offer fewer formats.", platform.machine()
+                    "! No Deno build for this architecture (%s): YouTube may offer fewer formats.", platform.machine()
                 )
         return yt_dlp_ok and ffmpeg_ok
 
@@ -60,9 +60,9 @@ class EnvManager:
                 try:
                     os.chmod(path, 0o755)
                 except OSError as e:
-                    self._logger.error("❌ %s is not executable: %s", name, e)
+                    self._logger.error("✗ %s is not executable: %s", name, e)
                     return False
-            self._logger.info("✅ %s is ready", name)
+            self._logger.info("✓ %s is ready", name)
             return True
         self._logger.info("Missing or corrupted %s detected, attempting to download automatically...", name)
         return downloader()
@@ -160,12 +160,12 @@ class EnvManager:
                 raise OSError("downloaded file is too small")
             os.chmod(tmp_path, 0o755)
             self._install(tmp_path, Config.YT_DLP_EXE, "--version")
-            self._logger.info("✅ yt-dlp download complete")
+            self._logger.info("✓ yt-dlp download complete")
             return True
         except ShutdownRequested:
             raise                               # Stop or closing: not a failure, and nothing was installed
         except Exception as e:
-            self._logger.error("❌ yt-dlp download failed: %s", e, exc_info=True)
+            self._logger.error("✗ yt-dlp download failed: %s", e, exc_info=True)
             self._logger.error("  Please download manually: %s", Config.YT_DLP_URL)
             return False
         finally:
@@ -180,7 +180,7 @@ class EnvManager:
         if not system:
             return False
         Config.FFMPEG_EXE = system          # DownloaderCore passes its folder to --ffmpeg-location
-        self._logger.info("✅ Using the system ffmpeg: %s", system)
+        self._logger.info("✓ Using the system ffmpeg: %s", system)
         return True
 
     def _download_ffmpeg(self) -> bool:
@@ -190,7 +190,7 @@ class EnvManager:
                 if self._use_system_ffmpeg():
                     return True
                 self._logger.error(
-                    "❌ Cannot auto-download FFmpeg for this architecture (%s). Please install ffmpeg with your system's package manager.",
+                    "✗ Cannot auto-download FFmpeg for this architecture (%s). Please install ffmpeg with your system's package manager.",
                     platform.machine()
                 )
                 return False
@@ -203,7 +203,7 @@ class EnvManager:
                 # ffprobe and the documentation) to list it, and extractfile() then starts over from the beginning.
                 entry = next((m for m in tf if m.name.endswith("/bin/ffmpeg") and m.isfile()), None)
                 if entry is None:
-                    self._logger.error("❌ ffmpeg not found in tar.xz")
+                    self._logger.error("✗ ffmpeg not found in tar.xz")
                     return self._use_system_ffmpeg()
                 with tf.extractfile(entry) as src, open(tmp_exe, 'wb') as dst:
                     shutil.copyfileobj(src, dst)
@@ -213,12 +213,12 @@ class EnvManager:
             os.chmod(tmp_exe, 0o755)
             self._install(tmp_exe, Config.FFMPEG_EXE, "-version")
 
-            self._logger.info("✅ ffmpeg extraction complete")
+            self._logger.info("✓ ffmpeg extraction complete")
             return True
         except ShutdownRequested:
             raise                               # Stop or closing: no failure, no system ffmpeg instead
         except Exception as e:
-            self._logger.error("❌ ffmpeg download or extraction failed: %s", e, exc_info=True)
+            self._logger.error("✗ ffmpeg download or extraction failed: %s", e, exc_info=True)
             if self._use_system_ffmpeg():           # e.g. offline
                 return True
             self._logger.error("  Please download manually: https://ffmpeg.org/download.html")
@@ -241,13 +241,13 @@ class EnvManager:
                 raise OSError("extracted deno binary is too small")
             os.chmod(tmp_exe, 0o755)                # zipfile does not restore the mode bits
             self._install(tmp_exe, Config.DENO_EXE, "--version")
-            self._logger.info("✅ Deno download complete")
+            self._logger.info("✓ Deno download complete")
             return True
         except ShutdownRequested:
             raise                               # Stop or closing: not a failure, and nothing was installed
         except Exception as e:
             # Not needed by any download to run: a warning, without the traceback of a failure.
-            self._logger.warning("⚠️ Deno download failed (%s): YouTube may offer fewer formats.", e)
+            self._logger.warning("! Deno download failed (%s): YouTube may offer fewer formats.", e)
             return False
         finally:
             for leftover in (tmp_exe, Config.DENO_ARCHIVE):
@@ -270,7 +270,7 @@ class EnvManager:
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             )
             if result.returncode == 0:
-                self._logger.info("✅ yt-dlp update check complete")
+                self._logger.info("✓ yt-dlp update check complete")
             else:
                 self._logger.warning("yt-dlp update failed, continuing execution.\n%s", result.stderr or result.stdout)
         except subprocess.TimeoutExpired:

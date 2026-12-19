@@ -5,6 +5,7 @@ Run from the project root:
     .runtime/$(uname -m)/bin/python -m unittest discover -s tests -v
 Skipped automatically when no DISPLAY / WAYLAND_DISPLAY is available.
 """
+import json
 import logging
 import os
 import signal
@@ -23,6 +24,8 @@ from common import (
     BY_HOST, Base, Config, LockManager, ProcessManager, SANDBOX, atomic_write_lines, close_app, force_close_app,
     install_fake_tools, point_config_to, process_alive, read_calls, read_lines, reset_shutdown, sites, write_fake_ytdlp,
 )
+from inamber import downloader
+from inamber.downloader import Progress
 
 HAS_DISPLAY = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 if HAS_DISPLAY:
@@ -289,6 +292,9 @@ class TestGui(unittest.TestCase):
         self.check(len(handler._history) <= handler.MAX_LINES, f"kept records capped ({len(handler._history)})")
         self.check(f"line-{handler.MAX_LINES + 299}" in app._log_box.get("1.0", "end"),
                    "newest line kept after trimming")
+        handler._write_items(app._log_box, [("x", "INFO")] * (handler.MAX_LINES + 1), replace=True)
+        n_lines = int(float(app._log_box.index("end-1c")))
+        self.check(n_lines == handler.KEEP_LINES, f"trimmed to KEEP_LINES lines ({n_lines})")
 
     def test_a_log_record_that_cannot_be_formatted_does_not_stop_the_window(self):
         class Unprintable:
@@ -343,7 +349,6 @@ class TestGui(unittest.TestCase):
         self.check(app._start_btn.cget("text") == "開始下載", "main start button updated to Chinese")
         self.check(app._settings_btn.cget("text") == "設定", "main settings button updated to Chinese")
         self.check(app._clear_btn.cget("text") == "清空清單", "main clear button updated to Chinese")
-        self.check(app._log_label.cget("text") == "執行日誌", "log header updated to Chinese")
         self.check("下載佇列" in app._count_label.cget("text"), "queue count label in Chinese")
 
         # 3. Execution log re-rendered existing logs & shows new logs in Chinese
@@ -426,13 +431,324 @@ class TestGui(unittest.TestCase):
                 gui.Theme.resolve_fonts()
                 self.assertEqual(gui.Theme.family, "kept")
 
-    def test_closing_goes_on_when_the_progress_bar_cannot_be_stopped(self):
+
+@unittest.skipUnless(HAS_DISPLAY, "needs a display")
+class TestOneLineLog(unittest.TestCase):
+    """The log of the main window is one line high, beside the start button; a double click opens all of it."""
+
+    def setUp(self):
         new_base()
-        self.app = app = gui.App()
-        with mock.patch.object(app._progress, "stop", side_effect=tk.TclError("the widget is gone")):
-            app._on_closing(confirm=False)
-        with self.assertRaises(tk.TclError):                       # gone: "application has been destroyed"
-            app.winfo_exists()
+        self.app = gui.App()
+        self.addCleanup(reset_shutdown)
+        self.addCleanup(force_close_app, self.app)
+        self.assertTrue(pump(self.app, lambda: not self.app._updating, 10), "the startup update never finished")
+        self.box = self.app._log_box
+        self.text, self.rim = self.box._textbox, self.box._canvas
+
+    def log(self, *messages):
+        for message in messages:
+            logging.getLogger("inamber").info(message)
+        last = messages[-1]
+        self.assertTrue(pump(self.app, lambda: last in self.box.get("1.0", "end")), f"{last!r} never shown")
+        pump(self.app, timeout=0.1)
+
+    def shown(self):
+        """The lines of the log that can be seen, also in part."""
+        first, last = (int(self.text.index(f"@0,{y}").split(".")[0]) for y in (0, self.text.winfo_height()))
+        return [self.box.get(f"{n}.0", f"{n}.0 lineend") for n in range(first, last + 1)]
+
+    def press(self, widget, times):
+        for _ in range(times):
+            widget.event_generate("<Button-1>", x=3, y=3)
+            widget.event_generate("<ButtonRelease-1>", x=3, y=3)
+        pump(self.app, timeout=0.2)
+
+    def test_it_is_level_with_the_start_button(self):
+        for language in Config.SUPPORTED_LANGUAGES:
+            Config.LANGUAGE = language
+            self.app.refresh_language()
+            pump(self.app, timeout=0.1)
+            button = self.app._start_btn
+            self.assertEqual((self.box.winfo_rooty(), self.box.winfo_height()),
+                             (button.winfo_rooty(), button.winfo_height()), language)
+            self.assertLess(self.box.winfo_rootx() + self.box.winfo_width(), button.winfo_rootx(), language)
+
+    def test_it_shows_the_newest_record_and_nothing_else(self):
+        self.log("first", "second")
+        self.assertEqual(self.shown(), ["second"])
+        self.log("what happened\n  a detail\n  another one")      # like a traceback: its first line says what happened
+        self.assertEqual(self.shown(), ["what happened"])
+        self.log("long " * 200)
+        self.assertEqual(self.text.xview()[0], 0.0)                # from its start, not scrolled to its end
+        self.log("after the long one")
+        self.assertEqual(self.shown(), ["after the long one"])
+
+    def test_the_line_is_in_the_middle(self):
+        self.log("a line")
+        _, y, _, height, _ = self.text.dlineinfo("end - 1 lines")
+        above = self.text.winfo_y() + y
+        self.assertLessEqual(abs(above - (self.box.winfo_height() - above - height)), 1)
+
+    def test_the_wheel_moves_by_whole_lines(self):
+        self.log("one", "two", "three")
+        for button, expected in ((4, "two"), (4, "one"), (5, "two"), (5, "three"), (5, "three")):
+            self.text.event_generate(f"<Button-{button}>", x=3, y=3)
+            pump(self.app, timeout=0.05)
+            self.assertEqual(self.shown(), [expected])
+
+    def test_a_double_click_opens_all_of_it(self):
+        self.log("one", "two")
+        for widget in (self.text, self.rim):
+            with self.subTest(widget=widget.winfo_class()):
+                self.press(widget, 1)
+                self.assertIsNone(self.app._log_window)            # one click is not enough
+                pump(self.app, timeout=0.6)                        # longer than Tk waits for the second one
+                self.press(widget, 2)
+                window = self.app._log_window
+                self.assertTrue(gui._alive(window))
+                self.assertIn("one\ntwo", self.app._gui_handler.textboxes[-1].get("1.0", "end"))
+                self.assertFalse(self.text.tag_ranges("sel"))      # Tk's own double click selects a word
+                pump(self.app, timeout=0.6)
+                self.press(widget, 2)
+                self.assertIs(self.app._log_window, window)        # still the same one
+                self.app.tk.call(window.protocol("WM_DELETE_WINDOW"))
+                pump(self.app, timeout=0.6)
+
+
+@unittest.skipUnless(HAS_DISPLAY, "needs a display")
+class TestHeaderButtons(unittest.TestCase):
+    """Clear List and Settings: one size, side by side at one height, ending where the queue box ends."""
+
+    def setUp(self):
+        new_base()
+        self.app = gui.App()
+        self.addCleanup(reset_shutdown)
+        self.addCleanup(force_close_app, self.app)
+        self.assertTrue(pump(self.app, lambda: not self.app._updating, 10), "the startup update never finished")
+
+    def test_they_are_one_size_and_in_line(self):
+        app, clear, settings, box = self.app, self.app._clear_btn, self.app._settings_btn, self.app._listbox
+        for language in Config.SUPPORTED_LANGUAGES:
+            for width in (880, 680, 1400):                      # 680 is as narrow as the window gets
+                with self.subTest(language=language, width=width):
+                    Config.LANGUAGE = language
+                    app.refresh_language()
+                    app.geometry(f"{width}x700")
+                    self.assertTrue(pump(app, lambda width=width: app.winfo_width() == width, 3))
+                    pump(app, timeout=0.2)
+                    size = lambda b: (b.winfo_width(), b.winfo_height())
+                    right = lambda b: b.winfo_rootx() + b.winfo_width()
+                    self.assertEqual(size(clear), size(settings))
+                    self.assertEqual(clear.winfo_rooty(), settings.winfo_rooty())
+                    self.assertEqual(settings.winfo_rootx() - right(clear), 8)
+                    self.assertEqual(right(settings), right(box))
+                    # Their lettering sits at one height, and both texts fit with room to spare.
+                    self.assertEqual(clear._text_label.winfo_rooty(), settings._text_label.winfo_rooty())
+                    for button in (clear, settings):
+                        text = gui.font_info(button._text_label, "measure", button.cget("text"))
+                        self.assertLessEqual(text + 16, button.winfo_width(), button.cget("text"))
+
+
+@unittest.skipUnless(HAS_DISPLAY, "needs a display")
+class TestColoursThatSaySomething(unittest.TestCase):
+    """Red is for failures, amber for the button that can be pressed, the faint hint for an empty queue box."""
+
+    def setUp(self):
+        new_base()
+        Config.MAX_RETRIES = 1
+        self.app = gui.App()
+        self.addCleanup(reset_shutdown)
+        self.addCleanup(force_close_app, self.app)
+
+    def ready(self):
+        self.assertTrue(pump(self.app, lambda: not self.app._updating, 10), "the startup update never finished")
+
+    def log_colour(self, text):
+        """The colour of the newest line of the log, once that line holds *text*."""
+        box = self.app._log_box
+        self.assertTrue(pump(self.app, lambda: text in box.get("end - 1 lines", "end")), f"{text!r} never shown")
+        return box.tag_cget(box.tag_names("end - 1 lines")[0], "foreground")
+
+    def test_only_a_failure_is_red(self):
+        self.ready()
+        log = logging.getLogger("inamber")
+        for write, colour in ((log.info, gui.Theme.MUTED), (log.warning, gui.Theme.MUTED), (log.error, gui.Theme.ERROR),
+                              (log.info, gui.Theme.MUTED)):
+            marker = uuid.uuid4().hex
+            write(marker)
+            self.assertEqual(self.log_colour(marker), gui.Theme.now(colour))
+        self.app._listbox.insert("end", "https://x.com/gone/status/1\n")
+        self.app._on_start_download()
+        self.assertEqual(self.log_colour("Some URLs failed"), gui.Theme.now(gui.Theme.ERROR))   # shown from then on
+
+    def test_the_start_button_is_amber_only_when_it_can_be_pressed(self):
+        button = self.app._start_btn
+        self.assertEqual((button.cget("state"), button.cget("fg_color")), ("disabled", gui.Theme.BOX_BG))
+        self.ready()
+        self.assertEqual((button.cget("state"), button.cget("fg_color")), ("normal", gui.Theme.ACCENT))
+
+    def test_the_hint_shows_while_the_queue_box_is_empty_and_lets_clicks_through(self):
+        self.ready()
+        app, hint = self.app, self.app._placeholder
+        pump(app, timeout=0.1)
+        self.assertTrue(hint.winfo_ismapped())
+        hint._label.event_generate("<Button-1>", x=5, y=5)
+        pump(app, timeout=0.1)
+        self.assertEqual(app.focus_get(), app._listbox._textbox)
+        app.clipboard_clear()
+        app.clipboard_append("https://x.com/a/status/1")
+        app._on_context_paste()
+        pump(app, timeout=0.1)
+        self.assertFalse(hint.winfo_ismapped())
+        app._on_clear_list()
+        pump(app, timeout=0.1)
+        self.assertTrue(hint.winfo_ismapped())
+
+
+@unittest.skipUnless(HAS_DISPLAY, "needs a display")
+class TestDownloadProgress(unittest.TestCase):
+    """While a video downloads, its progress lies over the one-line log."""
+
+    def setUp(self):
+        self.base = new_base()
+        self.app = gui.App()
+        self.addCleanup(reset_shutdown)
+        self.addCleanup(force_close_app, self.app)
+        self.assertTrue(pump(self.app, lambda: not self.app._updating, 10), "the startup update never finished")
+        self.line = self.app._download_line
+
+    def visible(self):
+        """The log or the progress, whichever is seen in the middle of the box."""
+        box = self.app._log_box
+        widget = self.app.winfo_containing(box.winfo_rootx() + box.winfo_width() // 2,
+                                           box.winfo_rooty() + box.winfo_height() // 2)
+        return "progress" if str(widget).startswith(str(self.line)) else "log"
+
+    def report(self, done, total, title="A title", number=1, count=1):
+        self.app._on_download_progress(Progress(title, done, total), number, count)
+        self.assertTrue(pump(self.app, lambda: self.app._shown_progress == self.app._progress))
+
+    def texts(self):
+        return self.line._label.cget("text"), self.line._amount.cget("text")
+
+    def settled(self, fraction):
+        return pump(self.app, lambda: abs(self.line._bar.get() - fraction) < 0.005, 3)
+
+    def start_batch(self, then: str, urls: str):
+        """Starts a download whose fake yt-dlp reports 45% and then runs the shell command *then*."""
+        fields = json.dumps([45, 100, 1, 0, 0, "", "The video"])
+        write_fake_ytdlp(f"""\
+            case " $* " in *" -U "*) exit 0 ;; esac
+            echo '{downloader._PROGRESS_MARK}{fields}'
+            {then}""")
+        self.assertEqual(self.visible(), "log")
+        self.app._listbox.insert("end", urls)
+        self.app._on_start_download()
+        self.assertTrue(pump(self.app, lambda: self.visible() == "progress", 10), "the progress never showed")
+
+    def test_a_batch_from_start_to_end(self):
+        go_on = os.path.join(self.base, "go-on")
+        self.start_batch(f'for i in $(seq 200); do [ -e "{go_on}" ] && break; sleep 0.05; done',
+                         "https://x.com/a/status/1\nhttps://x.com/b/status/2\n")
+        self.assertEqual(self.texts(), ("Downloading (1/2): The video", "45%"))
+        self.assertTrue(self.settled(0.45), self.line._bar.get())
+        with open(go_on, "w"):
+            pass
+        self.assertTrue(pump(self.app, lambda: not self.app._is_downloading, 20))
+        self.assertTrue(pump(self.app, lambda: self.visible() == "log", 2), "the progress stayed over the log")
+        self.assertNotIn(downloader._PROGRESS_MARK.strip(), self.app._log_box.get("1.0", "end"))
+
+    def test_stop_gives_the_log_back(self):
+        self.start_batch("exec sleep 30", "https://x.com/a/status/1\n")
+        self.assertEqual(self.texts()[0], "Downloading: The video")             # one URL: nothing to count
+        self.app._on_start_download()                                           # the same button: Stop
+        self.assertTrue(pump(self.app, lambda: not self.app._is_downloading, 10))
+        self.assertTrue(pump(self.app, lambda: self.visible() == "log", 2), "the progress stayed over the log")
+        self.assertEqual(self.app._listbox.get("1.0", "end").split(), ["https://x.com/a/status/1"])
+
+    def test_it_takes_exactly_the_place_of_the_log(self):
+        self.report(1, 2)
+        pump(self.app, timeout=0.1)
+        box = self.app._log_box
+        place = [(w.winfo_rootx(), w.winfo_rooty(), w.winfo_width(), w.winfo_height()) for w in (self.line, box)]
+        self.assertEqual(place[0], place[1])
+        log_text = box._textbox.winfo_rootx() + box._textbox.bbox("end - 1 lines linestart")[0]
+        self.assertEqual(self.line._label._label.winfo_rootx(), log_text)       # its text starts where the log's does
+
+    def test_what_it_shows(self):
+        for language, one, batch in (("en", "Downloading: T", "Downloading (2/3): T"),
+                                     ("zh_TW", "正在下載：T", "正在下載（2/3）：T")):
+            Config.LANGUAGE = language
+            self.report(999, 1000, "T")
+            self.assertEqual(self.texts(), (one, "99%"))
+            self.report(1000, 1000, "T", 2, 3)
+            self.assertEqual(self.texts(), (batch, "100%"))
+        self.report(1100, 1000)                                 # more than yt-dlp had estimated
+        self.assertEqual(self.texts()[1], "100%")
+        self.report(12_340_000, 0)                              # a live stream: nobody knows how long it gets
+        self.assertEqual((self.texts()[1], self.line._bar.get()), ("12.3 MB", 0))
+
+    def test_the_bar_moves_up_smoothly_and_starts_again_at_once(self):
+        self.report(10, 100)
+        self.assertTrue(self.settled(0.1), self.line._bar.get())
+        seen = []
+        self.app._on_download_progress(Progress("A title", 90, 100), 1, 1)
+        pump(self.app, lambda: seen.append(self.line._bar.get()) or seen[-1] > 0.89, 3)
+        self.assertEqual(seen, sorted(seen))
+        self.assertGreater(len({at for at in seen if 0.15 < at < 0.85}), 3, "the bar jumped")
+        self.report(88, 100)                                    # yt-dlp corrected its estimate
+        self.assertGreater(self.line._bar.get(), 0.85)
+        self.assertTrue(self.settled(0.88), self.line._bar.get())
+        self.report(5, 100, "The next video")
+        self.assertLessEqual(self.line._bar.get(), 0.05)
+
+    def test_a_long_title_ends_before_the_amount(self):
+        title = "一個很長的標題 that goes on and on " * 10
+        self.report(1, 2, title)
+        for width in (1200, 700):
+            self.app.geometry(f"{width}x600")
+            self.assertTrue(pump(self.app, lambda width=width: self.app.winfo_width() == width, 3))
+            pump(self.app, timeout=0.2)
+            shown, label = self.texts()[0], self.line._label._label
+            self.assertTrue(shown.endswith("…") and f"Downloading: {title}".startswith(shown[:-1]), shown)
+            self.assertEqual(label.winfo_width(), label.winfo_reqwidth(), "the text is wider than its place")
+            gap = self.line._amount.winfo_rootx() - label.winfo_rootx() - label.winfo_width()
+            self.assertTrue(self.line._GAP <= gap < 40, f"{gap} px at a width of {width}")
+        self.report(1, 2, "short")
+        self.assertEqual(self.texts()[0], "Downloading: short")
+
+    def test_any_title_can_be_shown(self):
+        for title in ("", "\U0001f468\u200d\U0001f469\u200d\U0001f467 \U0001f1f9\U0001f1fc \U00020bb7",    # emoji, 𠮷
+                      "\u0627\u0644\u0639\u0631\u0628\u064a\u0629 \u0e44\u0e17\u0e22", "a\x07b\u202ec\uffff\ue000",
+                      "{braces} %s [list] $x \\", "e" + "\u0301" * 150, "漢" * 200):
+            with self.subTest(title=ascii(title)):
+                self.report(1, 2, title)
+                self.assertEqual(self.line._text, f"Downloading: {title}")
+        self.report(1, 2, "still alive")
+        self.assertEqual(self.texts()[0], "Downloading: still alive")
+
+    def test_a_double_click_opens_the_log_here_too(self):
+        self.report(1, 2)
+        for part in (self.line._label._label, self.line._bar._canvas, self.line._canvas):
+            for _ in range(2):
+                part.event_generate("<Button-1>", x=1, y=1)
+                part.event_generate("<ButtonRelease-1>", x=1, y=1)
+            pump(self.app, timeout=0.1)
+            window = self.app._log_window
+            self.assertTrue(gui._alive(window), part)
+            self.app.tk.call(window.protocol("WM_DELETE_WINDOW"))
+            pump(self.app, timeout=0.6)                         # longer than Tk waits for a second click
+
+    def test_a_failure_while_showing_the_progress_does_not_stop_the_window(self):
+        # _poll_ui() carries everything the worker thread has to say, among it that a batch is over: a loop that ends at
+        # one exception leaves the window on "Stop" for good.
+        carried = []
+        with mock.patch.object(self.app, "_show_progress", side_effect=RuntimeError("broken")), \
+                self.assertLogs("inamber", "ERROR") as logs:
+            for n in (1, 2):
+                self.app._call_in_ui(carried.append, n)
+                self.assertTrue(pump(self.app, lambda n=n: carried[-1:] == [n], 3), f"call {n} was never carried out")
+        self.assertTrue(any("UI callback failed" in line for line in logs.output), logs.output)
 
 
 @unittest.skipUnless(HAS_DISPLAY, "needs a display")
@@ -776,6 +1092,30 @@ class TestPastingOverTheQueue(Base):
         self.press("Control-v")
         self.app._on_context_paste()
         self.assertEqual(self.app._box_lines(), self.OLD)
+
+
+@unittest.skipUnless(HAS_DISPLAY, "no display available")
+class TestTheMenuOfTheQueueBox(Base):
+    """Right-click: Paste URL, Clear List. Near the edge of the window its round corners stood on a square of the
+    colour of the queue box."""
+
+    def test_it_stays_in_the_window_and_is_round_there_too(self):
+        self.install_fake_tools()
+        app = gui.App()
+        self.addCleanup(force_close_app, app)
+        self.assertTrue(pump(app, lambda: app._start_btn.cget("state") == "normal", 10))
+        app._listbox.insert("end", "https://x.com/a/status/1\n")
+        text = app._listbox._textbox
+        text.event_generate("<ButtonRelease-3>", x=text.winfo_width() - 3, y=text.winfo_height() - 3)
+        pump(app, timeout=0.05)
+        menu = app._custom_menu
+        self.assertEqual((menu.winfo_x() + menu.winfo_width(), menu.cget("corner_radius")),
+                         (app.winfo_width() - 8, gui.Theme.CORNER_RADIUS))
+        self.assertLessEqual(menu.winfo_y() + menu.winfo_height(), app.winfo_height() - 8)
+        corners = menu.cget("background_corner_colors")
+        self.assertEqual((corners[0], corners[1]), (gui.Theme.BOX_BG, gui.Theme.BG))    # in the box, and beside it
+        [item for item in menu.winfo_children() if isinstance(item, gui.ctk.CTkButton)][1].invoke()     # Clear List
+        self.assertEqual((app._listbox.get("1.0", "end-1c"), gui._alive(menu)), ("", False))
 
 
 @unittest.skipUnless(HAS_DISPLAY, "no display available")

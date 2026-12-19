@@ -1,4 +1,5 @@
 """downloader.py: one URL with its retries (DownloaderCore) and a whole batch (DownloadThread)."""
+import itertools
 import json
 import os
 import re
@@ -11,6 +12,7 @@ import threading
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import ClassVar
 from unittest import mock
 
 from common import (
@@ -312,7 +314,203 @@ class TestAFailedDownloadLogsWhatWentWrongNotItsProgress(Base):
         ytdlp = [line for line in logs.output if "yt-dlp:" in line]
         self.assertTrue(any("HTTP Error 500" in line for line in ytdlp), ytdlp[:5])
         self.assertEqual([line for line in ytdlp if re.search(r"\d% of", line)], [])
+        self.assertEqual([line for line in ytdlp if downloader._PROGRESS_MARK.strip() in line], [])
         self.assertLess(len(ytdlp), 40)
+
+
+class TestProgressOfADownload(BatchBase):
+    """yt-dlp reports its progress on stdout while it runs; on_progress gets it, the log does not."""
+    MARK = downloader._PROGRESS_MARK
+
+    def setUp(self):
+        super().setUp()
+        self.seen = []
+        self.core._on_progress = self.seen.append
+
+    def report(self, done, total, title="A title", files=1, size_of_both=0, size=0, vcodec=""):
+        return self.MARK + json.dumps([done, total, files, size_of_both, size, vcodec, title])
+
+    def parse(self, *args, **kwargs):
+        return downloader.Progress.parse(self.report(*args, **kwargs)[len(self.MARK):])
+
+    def test_it_arrives_while_yt_dlp_runs(self):
+        # The fake yt-dlp goes on only when its first report has arrived: read at its end, that would never happen.
+        go_on = os.path.join(self.base, "go-on")
+        write_fake_ytdlp(f"""\
+            echo '{self.report(50, 200)}'
+            for i in $(seq 100); do [ -e "{go_on}" ] && break; sleep 0.05; done
+            [ -e "{go_on}" ] || exit 1
+            echo '{self.report(200, 200)}'""")
+
+        def on_progress(progress):
+            self.seen.append(progress)
+            with open(go_on, "w"):
+                pass
+        self.core._on_progress = on_progress
+        Config.MAX_RETRIES = 1
+        self.assertTrue(self.core.run("https://x.com/u/status/1"))
+        self.assertEqual(self.seen, [("A title", 50, 200), ("A title", 200, 200), None])      # None: it has ended
+
+    def test_a_failure_logs_everything_but_the_progress(self):
+        Config.MAX_RETRIES = 2
+        write_fake_ytdlp(f"""\
+            echo "[download] Destination: clip.mp4"
+            echo '{self.report(1, 4)}'
+            echo '2: {self.report(2, 4)}'
+            echo "ERROR: HTTP Error 500" >&2
+            exit 1""")
+        with self.assertLogs(self.log, "WARNING") as logs:
+            self.assertFalse(self.core.run("https://x.com/u/status/1"))
+        text = "\n".join(logs.output)
+        self.assertIn("Destination: clip.mp4", text)
+        self.assertIn("HTTP Error 500", text)
+        self.assertNotIn(self.MARK.strip(), text)
+        self.assertEqual(self.seen, [("A title", 1, 4), ("A title", 2, 4), None] * 2)         # two attempts
+
+    def test_a_report_that_cannot_be_read_does_not_fail_the_download(self):
+        write_fake_ytdlp(f"""\
+            echo '{self.MARK}NA'
+            echo '{self.MARK}[1, 2]'
+            echo '{self.report(3, 4)}'""")
+        self.assertTrue(self.core.run("https://x.com/u/status/1"))
+        self.assertEqual(self.seen, [("A title", 3, 4), None])
+
+    # Lines that begin like a report and are none: JSON of another shape, values of other types, numbers no size can be.
+    # yt-dlp updates itself at every start, and a later version may print other things than this one.
+    ODD = ("5", "null", "true", '"text"', "{}", "NA", "[1, 2]", "[1, 2, 3, 4, 5, 6, 7]", '[1, 2, 1, 0, 0, "", 7]',
+           '[1, 2, 1, 0, 0, "", null]', '[1, 2, 2, "x", 50, "none", "t"]', '["1", 2, 1, 0, 0, "", "t"]',
+           '[1, null, 1, 0, 0, "", "t"]', '[1.5, 2, 1, 0, 0, "", "t"]', '[true, 2, 1, 0, 0, "", "t"]',
+           '[-1, 2, 1, 0, 0, "", "t"]', '[NaN, 2, 1, 0, 0, "", "t"]', '[1e999, 2, 1, 0, 0, "", "t"]',
+           f'[1, {10 ** 30}, 1, 0, 0, "", "t"]', '[1, 2, 1, 0, 0, "", "t"] x')
+
+    def test_only_the_exact_shape_is_a_report(self):
+        for odd in self.ODD:
+            self.assertIsNone(downloader.Progress.parse(odd), odd)
+        self.assertEqual(self.parse(3, 4, title="t"), ("t", 3, 4))                  # the one that is
+
+    def test_a_line_that_is_none_neither_stops_the_reading_nor_fails_the_download(self):
+        # One such line made the reader fail and stop: the pipe was closed, yt-dlp ended on it with the next line it
+        # wrote (-13, SIGPIPE), and a download that was fine counted as failed. 4000 lines are more than a pipe holds.
+        odd_file = os.path.join(self.base, "odd")
+        for odd in self.ODD:
+            with self.subTest(odd=odd):
+                with open(odd_file, "w", encoding="utf-8") as f:
+                    f.write(f"{self.MARK}{odd}\n")
+                write_fake_ytdlp(f"""\
+                    cat '{odd_file}'
+                    for i in $(seq 4000); do echo "[download] filler line $i, padded padded padded padded"; done""")
+                self.seen.clear()
+                self.assertTrue(self.core.run("https://video.example/v/1"))
+                self.assertEqual(self.seen, [None])                                 # no report, and it has ended
+
+    def test_a_missing_yt_dlp_ends_it_too(self):
+        os.remove(Config.YT_DLP_EXE)
+        self.assertFalse(self.core.run("https://x.com/u/status/1"))
+        self.assertEqual(self.seen, [None])
+
+    def test_video_and_audio_in_two_files_count_as_one_download(self):
+        both = {"title": "T", "files": 2}
+        steps = ((0, 700, "avc1"), (350, 700, "avc1"), (700, 700, "avc1"), (0, 300, "none"), (300, 300, "none"))
+        known = [self.parse(done, total, vcodec=vcodec, size_of_both=1000, size=total, **both)
+                 for done, total, vcodec in steps]
+        self.assertEqual(known, [("T", done, 1000) for done in (0, 350, 700, 700, 1000)])
+        # A site does not always tell the sizes: the audio counts as a tenth of both then.
+        unknown = [self.parse(done, total, vcodec=vcodec, **both) for done, total, vcodec in steps]
+        self.assertEqual([round(p.done / p.total, 2) for p in unknown], [0, 0.45, 0.9, 0.9, 1])
+        # A live stream has no end to count to, and a single audio file nothing before it.
+        self.assertEqual(self.parse(50, 0, vcodec="none", size_of_both=80, size=20, **both), ("T", 50, 0))
+        self.assertEqual(self.parse(50, 100, vcodec="none", size_of_both=120, size=100), ("A title", 50, 100))
+
+    def test_a_title_is_one_line_that_tk_can_show(self):
+        self.assertEqual(self.parse(1, 2, title="two\nlines\t \u2028 end ").title, "two lines end")
+        self.assertEqual(self.parse(1, 2, title="cut \ud83d").title, "cut ?")                 # half of an emoji
+
+    def test_a_batch_says_which_url_it_is_at(self):
+        write_fake_ytdlp(f"""\
+            case "${{@: -1}}" in *gone*) echo "ERROR: This tweet is unavailable" >&2; exit 1 ;; esac
+            echo '{self.report(1, 2)}'""")
+        done, seen = threading.Event(), []
+        urls = ["https://x.com/a/status/1", "https://x.com/gone/status/2", "https://x.com/c/status/3"]
+        DownloadThread(urls, lambda pending: done.set(), lambda *progress: seen.append(progress)).start()
+        self.assertTrue(done.wait(30), "on_finish was never called")
+        step = ("A title", 1, 2)
+        self.assertEqual(seen, [(step, 1, 3), (None, 1, 3), (None, 2, 3), (step, 3, 3), (None, 3, 3)])
+
+
+@unittest.skipUnless(os.path.exists(REAL_YTDLP), "real yt-dlp not present")
+class TestProgressOfTheRealYtdlp(Base):
+    """The fields _PROGRESS_TEMPLATE asks yt-dlp for are its own: they must still mean what Progress.parse() expects."""
+    SIZES: ClassVar[dict[str, int]] = {"/video.mp4": 3_000_000, "/audio.m4a": 400_000}
+
+    def setUp(self):
+        super().setUp()
+        self.install_fake_tools()
+        shutil.copy(REAL_YTDLP, Config.YT_DLP_EXE)
+        Config.MAX_RETRIES = 1
+        Config.DOWNLOAD_DIR = os.path.join(self.base, "downloads")
+        sizes = self.SIZES
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Content-Length", str(sizes[self.path]))
+                self.end_headers()
+                try:
+                    for _ in range(0, sizes[self.path], 50_000):    # about 3 MB/s: the video takes a second
+                        self.wfile.write(b"\0" * 50_000)
+                        time.sleep(0.016)
+                except OSError:
+                    pass                                            # yt-dlp looks at the start of a file first
+
+            def log_message(self, *args):
+                pass
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.root = f"http://127.0.0.1:{server.server_address[1]}"
+
+    def assert_runs_from_start_to_end(self, seen, title):
+        self.assertEqual({p.title for p in seen}, {title})
+        done = [p.done / p.total for p in seen]
+        self.assertEqual(done, sorted(done))
+        self.assertLess(done[0], 0.1)
+        self.assertEqual(done[-1], 1)
+        # In small steps: by itself yt-dlp reads more and more at once, here the last two thirds of the video.
+        self.assertLess(max(b - a for a, b in itertools.pairwise(done)), 0.5)
+
+    def test_one_file(self):
+        seen = []
+        self.assertTrue(DownloaderCore(self.log, on_progress=seen.append).run(self.root + "/video.mp4"))
+        self.assertIsNone(seen.pop())
+        self.assertEqual({p.total for p in seen}, {self.SIZES["/video.mp4"]})
+        self.assert_runs_from_start_to_end(seen, "video")
+
+    def test_video_and_audio_in_two_files(self):
+        # As YouTube serves its better formats, with an exact and an estimated size each (measured).
+        seen = self.download_two_files(lambda size: {"filesize": size, "filesize_approx": size - 1})
+        self.assertEqual({p.total for p in seen}, {sum(self.SIZES.values())})
+        self.assert_runs_from_start_to_end(seen, "標題 🎉")
+
+    def test_video_and_audio_whose_sizes_the_site_does_not_tell(self):
+        self.assert_runs_from_start_to_end(self.download_two_files(lambda size: {}), "標題 🎉")
+
+    def download_two_files(self, sizes) -> list:
+        """What is reported while both are downloaded. They are not merged: the ffmpeg of the tests is a fake one."""
+        info = os.path.join(self.base, "info.json")
+        formats = [{"format_id": name[1:6], "url": self.root + name, "ext": name[-3:], "protocol": "http",
+                    "vcodec": "none" if "audio" in name else "avc1", "acodec": "mp4a" if "audio" in name else "none",
+                    **sizes(size)} for name, size in self.SIZES.items()]
+        with open(info, "w", encoding="utf-8") as f:
+            json.dump({"id": "AbC123", "title": "標題 🎉", "extractor": "youtube", "extractor_key": "Youtube",
+                       "formats": formats}, f)
+        cmd = DownloaderCore(self.log)._base_cmd("https://www.youtube.com/watch?v=AbC123", [], sites.GENERIC)
+        cmd = cmd[:cmd.index("--")] + ["--load-info-json", info]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(len(os.listdir(Config.DOWNLOAD_DIR)), 2, r.stdout + r.stderr)
+        reports = filter(None, map(downloader._PROGRESS_LINE.match, r.stdout.splitlines()))
+        return [downloader.Progress.parse(report[1]) for report in reports]
 
 
 @unittest.skipUnless(os.path.exists(REAL_YTDLP), "real yt-dlp not present")

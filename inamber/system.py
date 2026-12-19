@@ -32,6 +32,26 @@ def host_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if bundled.get(k) != v}
 
 
+def desktop_prefers_light() -> bool:
+    """Whether the desktop asks its programs for a light look: freedesktop.org's color-scheme, which the desktop portal
+    tells (0: no preference, 1: dark, 2: light). False when it has no preference, or there is nobody to ask.
+
+    CustomTkinter's own "system" mode reads a setting of GNOME instead: on a dark Cinnamon desktop it answered "light".
+    """
+    if not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):      # without a session bus, gdbus would start one
+        return False
+    try:
+        answer = subprocess.run(
+            ["gdbus", "call", "--session", "--dest", "org.freedesktop.portal.Desktop",
+             "--object-path", "/org/freedesktop/portal/desktop",
+             "--method", "org.freedesktop.portal.Settings.Read", "org.freedesktop.appearance", "color-scheme"],
+            capture_output=True, text=True, errors="replace", timeout=1, env=host_env(), check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return "uint32 2" in answer.stdout
+
+
 # --- ProcessManager ---
 class ShutdownRequested(Exception):
     """Raised when the application is closing (kill_all() was called)."""

@@ -1,8 +1,11 @@
-"""InAmber GUI: a dark-themed desktop application built with CustomTkinter."""
+"""InAmber GUI: a desktop application built with CustomTkinter, in a light and a dark look."""
+import bisect
 import logging
+import math
 import os
 import platform
 import queue
+import re
 import signal
 import subprocess
 import sys
@@ -17,7 +20,7 @@ import customtkinter as ctk
 from . import __version__
 from .config import Config
 from .dependencies import BIN_SUFFIX, EnvManager
-from .downloader import DownloadThread
+from .downloader import DownloadThread, Progress
 from .file_utils import folder_name_problem, folder_problem, remove_stale_temp_files
 from .sites import SITES, extract_urls
 from .system import (
@@ -25,6 +28,7 @@ from .system import (
     ProcessManager,
     QueueManager,
     atomic_write_lines,
+    desktop_prefers_light,
     host_env,
     merge_unique,
     read_lines,
@@ -40,20 +44,23 @@ ctk.ScalingTracker.window_dpi_scaling_dict = weakref.WeakKeyDictionary(ctk.Scali
 
 # --- Theme & widget helpers (change the look in one place) ---
 class Theme:
-    BG = "#000000"
-    BOX_BG = "#16181C"
-    TEXT = "#FFFFFF"
-    BORDER = "#2F3336"
-    BTN_BG = "#16181C"
-    BTN_HOVER = "#272C30"
-    ACCENT = "#FFFFFF"
-    ACCENT_HOVER = "#D9D9D9"
-    ON_ACCENT = "#000000"           # text on the white accent button
-    SIDEBAR_BG = "#0D0E10"          # settings sidebar and folder entry: darker than BOX_BG
-    NAV_TEXT = "#A0A5AB"            # inactive item of the settings sidebar
-    NAV_HOVER = "#1F2226"
-    MUTED = "#888888"               # small grey text under a setting
-    HINT = "#555555"                # the faint status line under the folder entry
+    # 每個顏色都是一組（淺色, 深色），CustomTkinter 依介面風格自動取用；直接設定 Tk 元件時用 now()
+    # 背景層級：BG → BOX_BG → HOVER，互動狀態一律只往上一階
+    BG = "#F3F0EA", "#121110"           # 視窗底色、設定頁側欄
+    BOX_BG = "#FCFAF6", "#1B1A18"       # 輸入框、狀態列、卡片、按鈕、下拉選單
+    HOVER = "#E8E2D8", "#2A2825"        # 按鈕 hover、選中的側欄項目
+    BORDER = "#DDD6CA", "#2A2825"       # 1px 邊框
+
+    TEXT = "#2B2722", "#ECE8E3"         # 標題、使用者輸入的內容
+    MUTED = "#665F55", "#A39D96"        # 標籤、說明文字、狀態列、次要按鈕文字
+    HINT = "#766E63", "#8A847C"         # placeholder、淡提示
+
+    ACCENT = "#DD9A40", "#E0A458"       # 琥珀：只給 Download 按鈕和進度條
+    ACCENT_HOVER = "#CF8B30", "#EAB46E"
+    ON_ACCENT = "#1B1A18", "#1B1A18"    # 琥珀底上的文字
+    SELECTION = "#F0D8B0", "#5C4A30"    # 文字反白選取
+    ERROR = "#B4432F", "#E07A6B"        # 只給失敗／錯誤訊息
+
     CORNER_RADIUS = 8
 
     FONT_CANDIDATES = (
@@ -81,36 +88,337 @@ class Theme:
     def font(cls, size: int = 13, bold: bool = False) -> tuple:
         return (cls.family, size, "bold") if bold else (cls.family, size)
 
+    @staticmethod
+    def now(color: tuple[str, str]) -> str:
+        return color[ctk.get_appearance_mode() == "Dark"]
+
+
+def appearance_mode() -> str:
+    """What CustomTkinter calls the look chosen in Config.STYLE."""
+    light = Config.STYLE == "light" or (Config.STYLE == "default" and desktop_prefers_light())
+    return "light" if light else "dark"
+
 
 def outline_button(parent, text, command, width, height, size=13) -> ctk.CTkButton:
-    return ctk.CTkButton(
+    button = ctk.CTkButton(
         parent, text=text, width=width, height=height, font=Theme.font(size),
-        fg_color=Theme.BTN_BG, hover_color=Theme.BTN_HOVER,
-        border_color=Theme.BORDER, border_width=1, text_color=Theme.TEXT,
+        fg_color=Theme.BOX_BG, hover_color=Theme.HOVER,
+        border_color=Theme.BORDER, border_width=1, text_color=Theme.MUTED, text_color_disabled=Theme.HINT,
         corner_radius=Theme.CORNER_RADIUS,
         command=command,
     )
+    # CustomTkinter has a hover colour for the button, none for its text: _draw() puts the normal one back.
+    button.bind("<Enter>", lambda e: button.cget("state") == "normal" and button._text_label.configure(
+        fg=Theme.now(Theme.TEXT)))
+    button.bind("<Leave>", lambda e: button._draw())
+    return button
 
 
-def option_menu(parent, values: list[str], current: str, command, width: int = 90) -> ctk.CTkOptionMenu:
-    menu = ctk.CTkOptionMenu(
-        parent, values=values, width=width, height=30,
-        font=Theme.font(12), fg_color=Theme.BTN_BG, button_color=Theme.BORDER,
-        button_hover_color=Theme.BTN_HOVER, dropdown_fg_color=Theme.BOX_BG,
-        corner_radius=Theme.CORNER_RADIUS,
-        command=command,
+class Popup(ctk.CTkFrame):
+    """A box that comes up over the widgets of a window: the list of an option menu, the name of a button, the menu of
+    the queue box.
+
+    It is a frame in that window. CustomTkinter's list is a window of its own (a tk.Menu), and those Tk can only make
+    square on X11. What the round corners leave free gets the colour of what is behind them."""
+
+    def __init__(self, window, color: tuple[str, str] = Theme.BOX_BG):
+        super().__init__(window, fg_color=color, border_color=Theme.BORDER, border_width=1,
+                         corner_radius=Theme.CORNER_RADIUS)
+
+    def needed_size(self) -> tuple[int, int]:
+        """For what is in it. Even numbers: of an odd size CustomTkinter leaves the last line of pixels undrawn."""
+        self.update_idletasks()
+        width, height = self.winfo_reqwidth(), self.winfo_reqheight()
+        return width + width % 2, height + height % 2
+
+    def show(self, x: int, y: int, widget=None):
+        """At this point of the window or of a *widget* in it, with which it then moves (when the window is resized)."""
+        widget = self.master if widget is None else widget
+        width, height = self.needed_size()
+        left, top = widget.winfo_rootx() + x, widget.winfo_rooty() + y
+        right, bottom = left + width - 1, top + height - 1
+        self.configure(background_corner_colors=[self._color_behind(*corner) for corner in (
+            (left, top), (right, top), (right, bottom), (left, bottom))])
+        tk.Frame.place(self, in_=widget, x=x, y=y, width=width, height=height)      # CustomTkinter's takes no size
+        self.lift()
+        self.update_idletasks()
+
+    def show_over(self, widget, gap: int):
+        """Centred over *widget*, *gap* pixels away; below it if the window begins too near."""
+        width, height = self.needed_size()
+        y = -gap - height
+        if widget.winfo_rooty() + y < self.master.winfo_rooty():
+            y = widget.winfo_height() + gap
+        self.show(round((widget.winfo_width() - width) / 2), y, widget)
+
+    def _color_behind(self, x: int, y: int) -> tuple[str, str]:
+        """What the window shows at this point of the screen: the colour of the innermost widget there that has one."""
+        widget = self.winfo_containing(x, y)
+        while widget is not None:
+            if isinstance(widget, ctk.CTkBaseClass) and widget.cget("fg_color") != "transparent":
+                return widget.cget("fg_color")
+            widget = widget.master
+        return self.master.cget("fg_color")
+
+
+class OptionList(Popup):
+    """The open list of an option menu, always below it. It has the pointer and the keyboard until a value is chosen,
+    something else is clicked or the window loses the focus."""
+
+    def __init__(self, widget, values: list[str], current: int, command):
+        super().__init__(widget.winfo_toplevel())
+        self._values, self._marked, self._command = values, current, command
+        self._rows = []
+        self._scrolled = None               # what _make_room() has to undo
+        self._pressed = False               # a button went down on a row
+        self._opened_at = widget.winfo_pointerxy()
+        for n, value in enumerate(values):
+            row = ctk.CTkLabel(self, text=value, width=widget.winfo_width() - 6, height=26, padx=1, anchor="w",
+                               font=Theme.font(12), text_color=Theme.TEXT, corner_radius=Theme.CORNER_RADIUS - 3)
+            row.pack(fill="x", padx=3, pady=(0 if n else 3, 0 if n < len(values) - 1 else 3))
+            row.bind("<Button-1>", lambda e: self._press())
+            for event in ("<Enter>", "<Motion>"):
+                row.bind(event, lambda e: self._mark(self._row_at(e)))
+            row.bind("<ButtonRelease-1>", lambda e: self._release(e))
+            self._rows.append(row)
+        self._rows[current].configure(fg_color=Theme.HOVER)
+
+        # On the Tk frame: CustomTkinter's bind() means the canvas in it, which gets neither the keys nor, from the
+        # grab, the clicks beside the list.
+        def bind(event, action):
+            tk.Frame.bind(self, event, lambda e: action() or "break")
+        bind("<Up>", lambda: self._mark((self._marked - 1) % len(values)))
+        bind("<Down>", lambda: self._mark((self._marked + 1) % len(values)))
+        for event in ("<Return>", "<KP_Enter>", "<space>"):
+            bind(event, lambda: self._choose(self._marked))
+        for event in ("<Escape>", "<FocusOut>"):
+            bind(event, self.destroy)
+        # A click beside the list closes it when the button goes up again: closed before that, the button under the
+        # pointer would take the release for a click on itself.
+        bind("<Button>", lambda: bind("<ButtonRelease>", self.destroy))
+        width, height = self.needed_size()
+        self._make_room(widget, height + 4)
+        self.show(widget.winfo_width() - width, widget.winfo_height() + 4, widget)      # the right edges in line
+        # Not at once: the click that opens the list then gives the focus to what was clicked (CustomTkinter).
+        self._focus_id = self.after_idle(self.focus_set)
+        self.grab_set()
+
+    def _make_room(self, widget, height: int):
+        """Where the window ends less than *height* pixels below *widget*: scrolls its page up, with a blank under the
+        page to scroll into. destroy() puts the page back."""
+        window = widget.winfo_toplevel()
+        missing = widget.winfo_rooty() + widget.winfo_height() + height - window.winfo_rooty() - window.winfo_height()
+        page = widget
+        while page is not None and not isinstance(page, ctk.CTkScrollableFrame):
+            page = page.master
+        if missing <= 0 or page is None:
+            return
+        canvas = page._parent_canvas
+        step = int(canvas.cget("yscrollincrement")) or 1         # Tk scrolls a canvas by whole steps
+        top = round(canvas.canvasy(0))
+        to = top + -(-missing // step) * step
+        blank = tk.Frame(page, width=1, height=max(to + canvas.winfo_height() - page.winfo_height(), 0),
+                         bg=Theme.now(Theme.BG))
+        blank.grid(row=1, column=0)
+        self._scrolled = canvas, blank, top
+        self._scroll_to(canvas, to)
+
+    @staticmethod
+    def _scroll_to(canvas, top: int):
+        canvas.update_idletasks()                               # the page has its new height
+        canvas.configure(scrollregion=canvas.bbox("all"))
+        canvas.yview_moveto(top / canvas.bbox("all")[3])
+        canvas.update_idletasks()                               # and is where it now belongs
+
+    def _press(self) -> str:
+        self._pressed = True
+        return "break"                      # CustomTkinter would give the row the focus
+
+    def _release(self, event):
+        # Not by the click that opened the list: scrolled into view, it may have come up under the pointer.
+        moved = max(abs(event.x_root - self._opened_at[0]), abs(event.y_root - self._opened_at[1])) > 4
+        if self._pressed or moved:
+            self._choose(self._row_at(event))
+
+    def _row_at(self, event) -> int | None:
+        """The row under the pointer: while a button is down, all events go to the row where it was pressed."""
+        for n, row in enumerate(self._rows):
+            if (0 <= event.x_root - row.winfo_rootx() < row.winfo_width()
+                    and 0 <= event.y_root - row.winfo_rooty() < row.winfo_height()):
+                return n
+        return None
+
+    def _mark(self, n: int | None):
+        if n not in (None, self._marked):
+            self._rows[self._marked].configure(fg_color="transparent")
+            self._rows[n].configure(fg_color=Theme.HOVER)
+            self._marked = n
+
+    def _choose(self, n: int | None):
+        if n is not None:
+            self.destroy()              # first: the command may build the page anew or show a message
+            self._command(self._values[n])
+
+    def destroy(self):
+        self.after_cancel(self._focus_id)
+        if self._scrolled:
+            canvas, blank, top = self._scrolled
+            self._scrolled = None
+            blank.destroy()
+            self._scroll_to(canvas, top)
+        super().destroy()
+
+
+class OptionMenu(ctk.CTkOptionMenu):
+    """CustomTkinter's, with an OptionList as its list."""
+    _list = None            # while it is open
+
+    def _open_dropdown_menu(self):
+        self._list = OptionList(self.master, self.cget("values"), self.index(), self._dropdown_callback)
+
+    def destroy(self):
+        if _alive(self._list):
+            self._list.destroy()
+        super().destroy()
+
+
+def option_menu(row, values: list[str], current: str, command, width: int = 90) -> OptionMenu:
+    """At the right of a card row. CustomTkinter's option menu has no border: the frame around it does, and shows 3
+    pixels of itself, as much as its round corners need."""
+    frame = ctk.CTkFrame(row, width=width, height=30, fg_color=Theme.BOX_BG, border_color=Theme.BORDER, border_width=1,
+                         corner_radius=Theme.CORNER_RADIUS)
+    frame.grid(row=0, column=1, sticky="e")
+    menu = OptionMenu(
+        frame, values=values, width=width - 6, height=24, font=Theme.font(12), text_color=Theme.TEXT,
+        button_hover_color=Theme.HOVER, corner_radius=Theme.CORNER_RADIUS - 3, command=command,
     )
+    menu.pack(padx=3, pady=3)
+
+    def paint(color: str):              # frame, value and arrow: one piece, under the pointer too
+        frame.configure(fg_color=color)
+        menu.configure(fg_color=color, button_color=color)
+    for part in (frame, menu):
+        part.bind("<Enter>", lambda e: paint(Theme.HOVER))
+        part.bind("<Leave>", lambda e: paint(Theme.BOX_BG))
+    frame.bind("<Button-1>", lambda e: menu._clicked())
+    paint(Theme.BOX_BG)
     menu.set(current)
     return menu
 
 
-def text_box(parent, **kwargs) -> ctk.CTkTextbox:
-    return ctk.CTkTextbox(
+def style_icon(style: str, color: str, background: str) -> tk.PhotoImage:
+    """The drawing for an interface style, 18 x 18 pixels: a screen (default), the sun (light), the moon (dark).
+
+    Computed, for smooth lines: Tk draws jagged ones, and the bundled Python has no image library. Each pixel gets as
+    much of *color* as the line covers of it."""
+    def line(x, y, x1, y1, x2, y2):         # the distance from a straight line
+        along = ((x - x1) * (x2 - x1) + (y - y1) * (y2 - y1)) / ((x2 - x1) ** 2 + (y2 - y1) ** 2)
+        along = min(max(along, 0), 1)
+        return math.hypot(x - x1 - along * (x2 - x1), y - y1 - along * (y2 - y1))
+
+    def distance(x, y):                     # from the nearest line of the drawing
+        if style == "default":              # a rectangle with round corners, on a foot
+            right, down = abs(x - 9) - 5, abs(y - 7.5) - 3.25
+            screen = abs(math.hypot(max(right, 0), max(down, 0)) + min(max(right, down), 0) - 1.5)
+            return min(screen, line(x, y, 9, 12.5, 9, 15), line(x, y, 6, 15.25, 12, 15.25))
+        if style == "light":                # a circle and eight rays
+            rays = (line(x, y, 9 + 5.6 * c, 9 + 5.6 * s, 9 + 7.4 * c, 9 + 7.4 * s)
+                    for c, s in ((math.cos(n * math.pi / 4), math.sin(n * math.pi / 4)) for n in range(8)))
+            return min(abs(math.hypot(x - 9, y - 9) - 3), *rays)
+        # a circle that a second one has taken a bite out of
+        return abs(max(math.hypot(x - 8.6, y - 9.4) - 6.4, 5.4 - math.hypot(x - 12, y - 6)))
+
+    ink, paper = ([int(c[i:i + 2], 16) for i in (1, 3, 5)] for c in (color, background))
+
+    def pixel(x, y):
+        cover = min(max(1.25 - distance(x + 0.5, y + 0.5), 0), 1)       # the lines are 1.5 pixels wide
+        return "#" + "".join(f"{round(p + (i - p) * cover):02x}" for i, p in zip(ink, paper))
+    icon = tk.PhotoImage(width=18, height=18)
+    icon.put(" ".join("{" + " ".join(pixel(x, y) for x in range(18)) + "}" for y in range(18)))
+    return icon
+
+
+class StyleSwitch(ctk.CTkFrame):
+    """The interface styles at the right of a card row: an icon each, the one in use on a field of its own. As large as
+    the option menu of the language. The name of a style comes up over its icon when the pointer rests there."""
+    _TIP_DELAY = 300        # ms
+
+    def __init__(self, row, command):
+        super().__init__(row, fg_color=Theme.BOX_BG, border_color=Theme.BORDER, border_width=1,
+                         corner_radius=Theme.CORNER_RADIUS)
+        self.grid(row=0, column=1, sticky="e")
+        self._fields = {}
+        self._tip = None                # the Popup with the name of _tip_style, while the pointer is on that button
+        self._tip_style = ""
+        self._tip_id = None             # the pending after() of _show_tip()
+        for n, style in enumerate(Config.SUPPORTED_STYLES):
+            field = ctk.CTkFrame(self, width=38, height=24, corner_radius=Theme.CORNER_RADIUS - 3)
+            field.grid(row=0, column=n, pady=3, padx=(0 if n else 3, 0 if n < 2 else 3))
+            icon = tk.Label(field, borderwidth=0)
+            icon.place(relx=0.5, rely=0.5, anchor="center")
+            for part in (field, icon):
+                part.bind("<Button-1>", lambda e, style=style: command(style))
+                part.bind("<Enter>", lambda e, style=style: self._point_at(style))
+                part.bind("<Leave>", lambda e: self._point_at(""))
+            self._fields[style] = field, icon
+        self.paint()
+
+    def _point_at(self, style: str):
+        """The pointer has come to the button of *style*, or left one ("")."""
+        self.paint(style)
+        if self._tip_id is not None:
+            self.after_cancel(self._tip_id)
+        # With a name on display the next one, or none, follows at once.
+        self._tip_id = self.after(0 if self._tip_style else self._TIP_DELAY, self._show_tip, style)
+
+    def _show_tip(self, style: str):
+        self._tip_id = None
+        if style == self._tip_style:    # the pointer went from the icon to the field around it, or back
+            return
+        if self._tip is not None:
+            self._tip.destroy()
+        self._tip, self._tip_style = None, style
+        if style:
+            field = self._fields[style][0]
+            self._tip = Popup(self.winfo_toplevel(), Theme.HOVER)
+            ctk.CTkLabel(self._tip, text=t(f"style_{style}"), height=16, font=Theme.font(11),
+                         text_color=Theme.TEXT).pack(padx=8, pady=2)
+            self._tip.show_over(field, gap=7)       # 4 from the frame, whose rim is 3
+
+    def destroy(self):
+        if self._tip_id is not None:
+            self.after_cancel(self._tip_id)
+        if self._tip is not None:
+            self._tip.destroy()
+        super().destroy()
+
+    def paint(self, hovered: str = ""):
+        for style, (field, icon) in self._fields.items():
+            background = Theme.HOVER if style == Config.STYLE else Theme.BOX_BG
+            color = Theme.TEXT if style in (Config.STYLE, hovered) else Theme.MUTED
+            field.configure(fg_color=background)
+            icon.image = style_icon(style, Theme.now(color), Theme.now(background))     # a reference: Tk keeps none
+            icon.configure(image=icon.image, background=Theme.now(background))
+
+
+class TextBox(ctk.CTkTextbox):
+    """CustomTkinter's, with the colours of Theme for selected text, for which it has no options."""
+
+    def _draw(self, no_color_updates=False):
+        super()._draw(no_color_updates)
+        selection = Theme.now(Theme.SELECTION)
+        self._textbox.configure(selectbackground=selection, inactiveselectbackground=selection,
+                                selectforeground=Theme.now(Theme.TEXT))
+
+
+def text_box(parent, scrollbars: bool = True, **kwargs) -> TextBox:
+    return TextBox(
         parent, font=Theme.font(),
         fg_color=Theme.BOX_BG, text_color=Theme.TEXT,
         border_color=Theme.BORDER, border_width=1,
         corner_radius=Theme.CORNER_RADIUS,
-        activate_scrollbars=True, **kwargs,
+        scrollbar_button_color=Theme.BORDER, scrollbar_button_hover_color=Theme.HINT,
+        activate_scrollbars=scrollbars, **kwargs,
     )
 
 
@@ -170,7 +478,7 @@ def paste_over_selection(event, one_line: bool = False):
     return "break"                          # Tk's own paste would insert it a second time
 
 
-class PathEntry(ctk.CTkTextbox):
+class PathEntry(TextBox):
     """The one-line folder field: a tk.Text whose get() / insert() / delete() take tk.Entry's indices (0, "end").
 
     Tk 8.6's Entry counts a character outside the BMP (an emoji, 𠮷) as two and splits it when it is edited: one
@@ -212,6 +520,112 @@ class PathEntry(ctk.CTkTextbox):
         super().destroy()
 
 
+class DownloadLine(ctk.CTkFrame):
+    """Lies over the one-line log while a video downloads: what it is, how far it has come, and a thin bar below."""
+    _MARGIN, _GAP = 10, 12                  # _MARGIN: where the line of the log starts
+    _STEP_MS = 30
+
+    def __init__(self, parent, height: int):
+        super().__init__(parent, height=height, corner_radius=Theme.CORNER_RADIUS, border_width=1,
+                         fg_color=Theme.BOX_BG, border_color=Theme.BORDER, cursor="hand2")
+        self.grid_propagate(False)          # as large as the log, whatever is in it
+        self.grid_columnconfigure(0, weight=1)
+        self._text = ""                     # what the label shows as much of as fits
+        self._target = 0.0                  # where the bar is going
+        self._timer = None                  # the pending after() of _glide(), while there is one
+
+        self._label, self._amount = (ctk.CTkLabel(self, text="", height=20, corner_radius=0, font=Theme.font(),
+                                                  text_color=Theme.MUTED, anchor="w") for _ in range(2))
+        self._label.grid(row=0, column=0, padx=(self._MARGIN, self._GAP), pady=(8, 4), sticky="w")
+        self._amount.grid(row=0, column=1, padx=(0, self._MARGIN), pady=(8, 4))
+        self._bar = ctk.CTkProgressBar(self, height=4, corner_radius=0, border_width=0, fg_color=Theme.BORDER,
+                                       progress_color=Theme.ACCENT)
+        self._bar.grid(row=1, column=0, columnspan=2, padx=self._MARGIN, sticky="ew")
+        self.parts = (self, self._label, self._amount, self._bar)       # for bind(): each gets its own events
+        self.bind("<Configure>", lambda e: self._fit())
+
+    def show(self, text: str, amount: str, fraction: float):
+        self._text = text
+        self._amount.configure(text=amount)
+        self._fit()
+        self.grid()
+        if fraction < self._target / 2:     # the next video: the bar starts again, it does not run backwards
+            self._bar.set(fraction)
+        self._target = fraction
+        if self._timer is None:
+            self._glide()
+
+    def hide(self):
+        self.grid_remove()
+        if self._timer is not None:
+            self.after_cancel(self._timer)
+            self._timer = None
+        self._target = 0.0
+        self._bar.set(0)
+
+    def _glide(self):
+        """Moves the bar to its target in small steps: a fast download is over in a few reports, and it would jump."""
+        left = self._target - self._bar.get()
+        arrived = abs(left) < 0.001
+        self._bar.set(self._target if arrived else self._bar.get() + left / 3)
+        self._timer = None if arrived else self.after(self._STEP_MS, self._glide)
+
+    def _fit(self):
+        """Cuts the text where it would run into the amount."""
+        def width(text: str) -> int:
+            return font_info(self._label._label, "measure", text)
+        text = self._text
+        room = self.winfo_width() - 2 * self._MARGIN - self._GAP - width(self._amount.cget("text"))
+        if 0 < room < width(text):          # below 0: never shown yet, <Configure> follows
+            fits = bisect.bisect_right(range(len(text)), room, key=lambda n: width(text[:n] + "…"))
+            text = text[:max(fits - 1, 0)].rstrip() + "…"
+        self._label.configure(text=text)
+
+
+def font_info(widget, command: str, *args) -> int:
+    """Tk's "font *command*" (measure: the width of a text, metrics: -linespace ...) for the very font of *widget*.
+    tkinter.font.Font(font=...) is another one: it rounds the size to whole points (13 pixels became 12.5)."""
+    return widget.tk.getint(widget.tk.call("font", command, widget.cget("font"), *args))
+
+
+def level_text(text: tk.Label, height: int, *titles: ctk.CTkLabel):
+    """Puts the text of the first of *titles* on the line of *text*, which the control beside it shows, and moves the
+    others alike. Boxes centred on each other are not enough: two sizes of a font sit at different heights in theirs (a
+    Chinese title was up to 2 pixels low). *height*: that of the controls. The titles must be packed with anchor="w"."""
+    for title in titles:
+        title.configure(height=height)                          # boxes of one height: only the fonts differ
+    text.update_idletasks()
+
+    def line(part):                                             # where the letters stand
+        return part.winfo_rooty() + part.winfo_pixels(part.cget("borderwidth")) + font_info(part, "metrics", "-ascent")
+    low = line(titles[0]._label) - line(text)
+    if low:
+        for title in titles:
+            title.configure(height=height - 2 * abs(low))
+            title.pack(anchor="w", pady=(max(-2 * low, 0), max(2 * low, 0)))     # the rows stay as high as they are
+
+
+def break_lines(text: str, widget, width: int) -> str:
+    """*text* with line breaks, so that no line is wider than *width* pixels in the font of *widget*.
+
+    Tk's own wrapping breaks at spaces only: of a Chinese explanation that began with "X " the X stood alone on the
+    first line. Chinese breaks between any two characters, but no line begins with a closing mark or ends with an
+    opening one."""
+    cjk = r"\u2e80-\u9fff\uff00-\uffef"             # Chinese characters and full-width punctuation
+    units = []                                      # what is not to be taken apart
+    for unit in re.findall(rf"\s+|[{cjk}]|[^\s{cjk}]+", text):
+        if units and (unit in "，。、；：？！）」』】》" or units[-1] in "（「『【《"):
+            units[-1] += unit
+        else:
+            units.append(unit)
+    lines = [""]
+    for unit in units:
+        if lines[-1] and font_info(widget, "measure", (lines[-1] + unit).rstrip()) > width:
+            lines.append("")
+        lines[-1] += unit if lines[-1] else unit.lstrip()
+    return "\n".join(line.rstrip() for line in lines)
+
+
 def _alive(widget) -> bool:
     """True if *widget* exists and was not destroyed (None counts as gone)."""
     return widget is not None and widget.winfo_exists()
@@ -226,12 +640,12 @@ class GUILogHandler(logging.Handler):
     """
     MAX_LINES = 1000
     KEEP_LINES = 900
-    LEVEL_COLORS: ClassVar[dict[str, str]] = {
-        "INFO": "#FFFFFF",
-        "WARNING": "#FFD6A5",
-        "ERROR": "#FFADAD",
-        "CRITICAL": "#FFADAD",
-        "DEBUG": "#9CA3AF",
+    LEVEL_COLORS: ClassVar[dict[str, tuple[str, str]]] = {
+        "DEBUG": Theme.MUTED,
+        "INFO": Theme.MUTED,
+        "WARNING": Theme.MUTED,
+        "ERROR": Theme.ERROR,
+        "CRITICAL": Theme.ERROR,
     }
 
     def __init__(self, textbox: ctk.CTkTextbox):
@@ -243,7 +657,12 @@ class GUILogHandler(logging.Handler):
 
     def _setup_tags(self, textbox: ctk.CTkTextbox):
         for level, color in self.LEVEL_COLORS.items():
-            textbox.tag_config(level, foreground=color)
+            textbox.tag_config(level, foreground=Theme.now(color))
+
+    def refresh_colors(self):
+        """For another interface style: CustomTkinter recolours its text boxes, but not the tags in them."""
+        for tb in self.textboxes:
+            self._setup_tags(tb)
 
     def add_textbox(self, textbox: ctk.CTkTextbox):
         self._setup_tags(textbox)
@@ -281,17 +700,25 @@ class GUILogHandler(logging.Handler):
             tb.configure(state="normal")
             if replace:
                 tb.delete("1.0", "end")
+            # The line break goes in front of a record: one behind it would leave an empty line at the end, and that is
+            # what the log of the main window, one line high, would show.
+            line_break = "\n" if tb.compare("end-1c", ">", "1.0") else ""
             for msg, level in items:
-                tb.insert("end", msg + "\n", level)
+                tb.insert("end", line_break + msg, level)
+                line_break = "\n"
 
             # Memory leak prevention: limit max lines (keep latest KEEP_LINES lines)
             # .index("end-1c") returns a string like "1005.0"
             current_lines = int(float(tb.index("end-1c")))
             if current_lines > self.MAX_LINES:
-                tb.delete("1.0", f"{current_lines - self.KEEP_LINES}.0")
+                tb.delete("1.0", f"{current_lines - self.KEEP_LINES + 1}.0")
 
             tb.configure(state="disabled")
             tb.see("end")
+            if items:
+                # Then the first line of the newest record: where one line fits, it says what happened, not the last line
+                # of a traceback. A window that shows the whole record stays at the end.
+                tb.see(f"end - {items[-1][0].count(chr(10)) + 1} lines")
         except tk.TclError:
             self.remove_textbox(tb)
 
@@ -321,17 +748,10 @@ class GUILogHandler(logging.Handler):
         for tb in list(self.textboxes):
             self._write_items(tb, formatted, replace=True)
 
-    def clear(self):
-        """Clears the log history and all attached textboxes."""
-        self.drain()
-        self._history.clear()
-        for tb in list(self.textboxes):
-            self._write_items(tb, [], replace=True)
-
 
 # --- Dialog base ---
 class _Dialog(ChildWindow):
-    """Dark Toplevel centred on its parent. Modal dialogs grab the input as soon as the window is mapped."""
+    """Toplevel centred on its parent. Modal dialogs grab the input as soon as the window is mapped."""
     _W, _H = 400, 200
     _MIN_SIZE: tuple[int, int] | None = None     # None: fixed size
     _GROWS = False                               # True: the content sets the height (never less than _H), width is fixed
@@ -458,17 +878,21 @@ class CustomMessageBox(_Dialog):
 
 # --- Settings Dialog ---
 class SettingsDialog(_Dialog):
-    _W, _H = 820, 520
+    _W, _H = 820, 680        # as high as the longest list (the browsers) needs, so that no page is scrolled for it
     _MIN_SIZE = (720, 440)
     _MODAL = False
 
     def __init__(self, parent, logger: logging.Logger):
         super().__init__(parent, t("settings_title"))
         self._logger = logger
-        self._active_tab = "General"
+        self._active_tab = ""
         self._nav_buttons: dict[str, ctk.CTkButton] = {}
+        self._content_container = None   # the page on display, in self._page_area
         self._applying_dir = False
         self._browsing = False
+        self._chooser = None             # the running chooser of the desktop, its poll and what keeps clicks off
+        self._chooser_poll_id = None
+        self._chooser_shield = None
         self._dir_entry = None           # widgets of the General tab: there only while that tab is displayed
         self._status_lbl = None
 
@@ -535,7 +959,7 @@ class SettingsDialog(_Dialog):
         return True
 
     def _build_sidebar(self):
-        sidebar = ctk.CTkFrame(self, width=140, corner_radius=0, fg_color=Theme.SIDEBAR_BG, border_width=0)
+        sidebar = ctk.CTkFrame(self, width=140, corner_radius=0, fg_color=Theme.BG, border_width=0)
         sidebar.grid(row=0, column=0, sticky="nsew")
         sidebar.pack_propagate(False)
         sidebar.grid_propagate(False)
@@ -553,17 +977,18 @@ class SettingsDialog(_Dialog):
             btn = ctk.CTkButton(
                 sidebar, text=t(f"tab_{key.lower()}"), font=Theme.font(13),
                 anchor="w", width=60, height=36, corner_radius=Theme.CORNER_RADIUS,
-                fg_color="transparent", text_color=Theme.NAV_TEXT,
-                hover_color=Theme.NAV_HOVER,
+                fg_color="transparent", text_color=Theme.MUTED,
+                hover_color=Theme.BOX_BG,
                 command=lambda k=key: self._show_tab(k)
             )
             btn.pack(fill="x", padx=10, pady=2)
             self._nav_buttons[key] = btn
 
     def _build_content_area(self):
-        self._content_container = ScrollableFrame(self, fg_color="transparent", corner_radius=0)
-        self._content_container.grid(row=0, column=2, sticky="nsew", padx=28, pady=24)
-        self._content_container.grid_columnconfigure(0, weight=1)
+        self._page_area = ScrollableFrame(self, fg_color="transparent", corner_radius=0,
+                                          scrollbar_button_color=Theme.BORDER, scrollbar_button_hover_color=Theme.HINT)
+        self._page_area.grid(row=0, column=2, sticky="nsew", padx=28, pady=24)
+        self._page_area.grid_columnconfigure(0, weight=1)
 
     def _add_page_header(self, title_key: str):
         ctk.CTkLabel(
@@ -592,25 +1017,35 @@ class SettingsDialog(_Dialog):
 
         left = ctk.CTkFrame(row, fg_color="transparent")
         left.grid(row=0, column=0, sticky="w")
-        ctk.CTkLabel(left, text=title, font=Theme.font(13, bold=True), text_color=Theme.TEXT, anchor="w").pack(anchor="w")
+        row.title_label = ctk.CTkLabel(left, text=title, font=Theme.font(13, bold=True), text_color=Theme.TEXT, anchor="w")
+        row.title_label.pack(anchor="w")
         if subtitle:
-            ctk.CTkLabel(left, text=subtitle, font=Theme.font(11), text_color=Theme.MUTED, anchor="w").pack(anchor="w", pady=(2, 0))
+            note = ctk.CTkLabel(left, text=subtitle, font=Theme.font(11), text_color=Theme.MUTED, anchor="w",
+                                justify="left")
+            note.pack(anchor="w", pady=(2, 0))
+
+            # A narrow window cut its end off, behind the control: there it goes on over more lines.
+            def fit(event):
+                beside = sum(control.winfo_reqwidth() + 8 for control in row.grid_slaves(row=0, column=1))
+                text = break_lines(subtitle, note._label, event.width - beside)
+                if text != note.cget("text"):
+                    note.configure(text=text)
+            row.bind("<Configure>", fit)
         return row
 
-    def _show_tab(self, tab_key: str):
+    def _show_tab(self, tab_key: str, again: bool = False):
+        """again: also the tab on display is built anew (its language changed). A click on it leaves it as it is."""
         self._commit_pending_dir()
-        self._active_tab = tab_key
-        for k, btn in self._nav_buttons.items():
-            active = (k == tab_key)
-            btn.configure(
-                fg_color=Theme.BOX_BG if active else "transparent",
-                text_color=Theme.TEXT if active else Theme.NAV_TEXT,
-                font=Theme.font(13, bold=active),
-            )
+        if tab_key == self._active_tab and not again:
+            return
+        previous, self._active_tab = self._active_tab, tab_key
 
-        for child in self._content_container.winfo_children():
-            child.destroy()
-
+        # Built and laid out behind the page on display, which then goes: building takes a tenth of a second or two, and
+        # the half-built page was seen all that time.
+        old, self._content_container = self._content_container, ctk.CTkFrame(self._page_area, fg_color="transparent")
+        self._content_container.grid(row=0, column=0, sticky="nsew")
+        if old is not None:
+            self._content_container.lower(old)
         renderers = {
             "General": self._render_general,
             "Advanced": self._render_advanced,
@@ -618,19 +1053,33 @@ class SettingsDialog(_Dialog):
         }
         if tab_key in renderers:
             renderers[tab_key]()
+        self.update_idletasks()
+
+        for k in {previous, tab_key} - {""}:        # the third button stays as it is: configure() makes it blink
+            active = (k == tab_key)
+            self._nav_buttons[k].configure(
+                fg_color=Theme.HOVER if active else "transparent",
+                hover_color=Theme.HOVER if active else Theme.BOX_BG,
+                text_color=Theme.TEXT if active else Theme.MUTED,
+                font=Theme.font(13, bold=active),
+            )
+        if old is not None:
+            old.destroy()
 
     def _render_general(self):
         self._add_page_header("tab_general")
 
         # Section 1: Storage
         storage_card = self._add_section_card("section_storage", bottom_pad=16)
-        item_row = self._add_card_row(storage_card, t("label_download_dir"), t("desc_download_dir"))
+        item_row = self._add_card_row(storage_card, t("label_download_dir"))
 
         btn_row = ctk.CTkFrame(item_row, fg_color="transparent")
         btn_row.grid(row=0, column=1, sticky="e", padx=(10, 0))
-        outline_button(btn_row, t("btn_browse"), self._on_browse, 72, 30, 11).pack(side="left", padx=(0, 6))
-        outline_button(btn_row, t("btn_open"), self._on_open_folder, 64, 30, 11).pack(side="left", padx=(0, 6))
-        outline_button(btn_row, t("btn_default"), self._on_reset, 70, 30, 11).pack(side="left")
+        browse = outline_button(btn_row, t("btn_browse"), self._on_browse, 72, 30, 11)
+        browse.pack(side="left", padx=(0, 6))
+        outline_button(btn_row, t("btn_open"), self._on_open_folder, 72, 30, 11).pack(side="left", padx=(0, 6))
+        outline_button(btn_row, t("btn_default"), self._on_reset, 72, 30, 11).pack(side="left")
+        level_text(browse._text_label, 30, item_row.title_label)
 
         ctk.CTkFrame(storage_card, fg_color=Theme.BORDER, height=1).pack(fill="x", padx=16, pady=(0, 12))
 
@@ -640,7 +1089,7 @@ class SettingsDialog(_Dialog):
 
         self._dir_entry = PathEntry(
             entry_frame, font=Theme.font(12),
-            fg_color=Theme.SIDEBAR_BG, text_color=Theme.TEXT,
+            fg_color=Theme.BOX_BG, text_color=Theme.TEXT,
             border_color=Theme.BORDER, border_width=1, height=34,
             corner_radius=Theme.CORNER_RADIUS
         )
@@ -650,20 +1099,23 @@ class SettingsDialog(_Dialog):
         self._dir_entry.bind("<Return>", lambda e: self._on_save() or "break")      # "break": no line break typed
 
         self._status_lbl = ctk.CTkLabel(
-            storage_card, text=t("status_autosaved_default"),
+            storage_card, text=t("status_autosaved"),
             font=Theme.font(10), text_color=Theme.HINT, anchor="w"
         )
         self._status_lbl.pack(fill="x", padx=16, pady=(0, 12))
 
         # Section 2: Interface
         lang_card = self._add_section_card("section_interface", bottom_pad=12)
-        lang_row = self._add_card_row(lang_card, t("label_language"), t("desc_language"))
+        lang_row = self._add_card_row(lang_card, t("label_language"))
         self._lang_opt = option_menu(
             lang_row, list(LANGUAGE_OPTIONS.keys()),
             LANGUAGE_LABELS.get(Config.LANGUAGE, "English"),
             self._on_language_change, width=120
         )
-        self._lang_opt.grid(row=0, column=1, sticky="e")
+        style_row = self._add_card_row(lang_card, t("label_style"))
+        self._style_switch = StyleSwitch(style_row, self._on_style_change)
+        # The icons have no line of text: their title moves as the one of the language does.
+        level_text(self._lang_opt._text_label, 30, lang_row.title_label, style_row.title_label)
 
     def _render_advanced(self):
         self._add_page_header("tab_advanced")
@@ -675,7 +1127,6 @@ class SettingsDialog(_Dialog):
             row1, [str(n) for n in sorted({1, 2, 3, 5, Config.MAX_RETRIES})], str(Config.MAX_RETRIES),
             self._on_retry_change, width=80
         )
-        self._retry_opt.grid(row=0, column=1, sticky="e")
 
         card2 = self._add_section_card("section_media")
         row2 = self._add_card_row(card2, t("label_container_format"), t("desc_container_format"))
@@ -683,7 +1134,6 @@ class SettingsDialog(_Dialog):
             row2, list(Config.SUPPORTED_FORMATS), Config.MERGE_FORMAT,
             self._on_format_change, width=90
         )
-        self._fmt_opt.grid(row=0, column=1, sticky="e")
 
         card3 = self._add_section_card("section_login")
         row3 = self._add_card_row(card3, t("label_other_sites_browser"), t("desc_other_sites_browser"))
@@ -691,7 +1141,6 @@ class SettingsDialog(_Dialog):
             row3, [t("opt_off"), *Config.SUPPORTED_BROWSERS], Config.OTHER_SITES_BROWSER or t("opt_off"),
             self._on_other_sites_browser_change, width=110
         )
-        self._browser_opt.grid(row=0, column=1, sticky="e")
 
     def _render_about(self):
         self._add_page_header("tab_about")
@@ -709,7 +1158,9 @@ class SettingsDialog(_Dialog):
 
         for i, (title, badge) in enumerate(rows):
             r = self._add_card_row(card, title, pady=14)
-            ctk.CTkLabel(r, text=badge, font=Theme.font(12), text_color=Theme.TEXT, anchor="e").grid(row=0, column=1, sticky="e")
+            value = ctk.CTkLabel(r, text=badge, font=Theme.font(12), text_color=Theme.MUTED, anchor="e")
+            value.grid(row=0, column=1, sticky="e")
+            level_text(value._label, value.cget("height"), r.title_label)
             if i < len(rows) - 1:
                 ctk.CTkFrame(card, fg_color=Theme.BORDER, height=1).pack(fill="x", padx=16)
 
@@ -752,8 +1203,8 @@ class SettingsDialog(_Dialog):
             saved = self._save_settings()
             self._set_dir_entry(path)
             if _alive(self._status_lbl):
-                self._status_lbl.configure(text=t("status_autosaved_path", path=Config.DOWNLOAD_DIR) if saved
-                                           else t("status_save_failed"))
+                self._status_lbl.configure(text=t("status_autosaved" if saved else "status_save_failed"),
+                                           text_color=Theme.HINT if saved else Theme.ERROR)
             self._logger.info("Download folder set to: %s", Config.DOWNLOAD_DIR)
             return True
         finally:
@@ -769,16 +1220,79 @@ class SettingsDialog(_Dialog):
         if not os.path.isdir(initial):
             initial = Config.BASE_PATH
         self._browsing = True
+        if not (Config.CHOOSER_SCRIPT and self._start_chooser(initial)):
+            self._browse_with_tk(initial)
+
+    def _start_chooser(self, initial: str) -> bool:
+        """Starts the folder chooser of the desktop (chooser.py); False if it cannot be started. The window goes on
+        being drawn, but takes no clicks until the chooser is done, as with a modal dialog."""
+        command = [sys.executable, "-I", Config.CHOOSER_SCRIPT, t("dlg_select_dir"), t("btn_ok"), initial,
+                   str(self.winfo_id())]
+        try:
+            self._chooser = subprocess.Popen(
+                command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                start_new_session=True, env=host_env(),
+            )
+        except OSError:
+            return False
+        self._chooser_shield = tk.Frame(self, width=1, height=1)        # gets every click, and does nothing with it
+        self._chooser_shield.place(x=0, y=0)
+        try:
+            self._chooser_shield.grab_set()
+        except tk.TclError:
+            pass        # refused while another mouse button is held down: the chooser runs all the same
+        self._watch_chooser(initial)
+        return True
+
+    def _watch_chooser(self, initial: str):
+        if self._chooser.poll() is None:
+            self._chooser_poll_id = self.after(100, self._watch_chooser, initial)
+            return
+        status, chosen = self._chooser.returncode, os.fsdecode(self._chooser.stdout.read())
+        self._close_chooser()
+        if status in (0, 1):                    # a folder, or none chosen
+            self._take_folder(chosen)
+        else:                                   # the desktop has no chooser
+            self._browsing = True
+            self._browse_with_tk(initial)
+
+    def _close_chooser(self):
+        """Ends the chooser of the desktop, if one runs, and its window with it; the clicks come back."""
+        if self._chooser is None:
+            return
+        if self._chooser_poll_id is not None:
+            self.after_cancel(self._chooser_poll_id)
+            self._chooser_poll_id = None
+        if self._chooser.poll() is None:        # not collected yet: the group number is still its own
+            try:
+                os.killpg(self._chooser.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            self._chooser.wait()
+        self._chooser.stdout.close()
+        self._chooser = None
+        self._chooser_shield.destroy()
+        self._browsing = False
+
+    def _browse_with_tk(self, initial: str):
+        """Tk's own folder chooser, for a desktop without one."""
         self.after(0, self._lock_chooser_field)          # runs in the chooser's own event loop, once it is made
         try:
-            # Tk's own chooser: cancelling it returns an empty string or an empty tuple, so test for truth, not for "".
+            # Cancelling it returns an empty string or an empty tuple, so test for truth, not for "".
             chosen = filedialog.askdirectory(parent=self, initialdir=initial, title=t("dlg_select_dir"))
         finally:
             self._browsing = False
+        self._take_folder(chosen)
+
+    def _take_folder(self, chosen):
         if chosen and self.winfo_exists():
             self._apply_dir(chosen, exact=True)
             self.lift()
             self.focus()
+
+    def destroy(self):
+        self._close_chooser()
+        super().destroy()
 
     def _lock_chooser_field(self):
         """Tk's folder chooser shows the path in a ttk entry, which has the defect the folder field had: editing it next
@@ -824,7 +1338,7 @@ class SettingsDialog(_Dialog):
                 # folders behind and saved them as the download folder. A new folder is created by an
                 # explicit action: Enter, Browse, closing the page, switching tabs or starting a download.
                 if _alive(self._status_lbl):
-                    self._status_lbl.configure(text=t("status_folder_pending"))
+                    self._status_lbl.configure(text=t("status_folder_pending"), text_color=Theme.HINT)
                 return
             if target != Config.DOWNLOAD_DIR or not os.path.isdir(Config.DOWNLOAD_DIR):
                 self._apply_dir(raw)
@@ -868,12 +1382,21 @@ class SettingsDialog(_Dialog):
             self._save_settings()
             self._logger.info("Browser for other sites set to: %s", browser or "off")
 
+    def _on_style_change(self, style: str):
+        if style == Config.STYLE:
+            return
+        Config.STYLE = style
+        self._save_settings()
+        self._logger.info("Appearance set to: %s", style)
+        self.master.refresh_style()
+        self._style_switch.paint(style)
+
     def _refresh_language(self):
         self.title(t("settings_title"))
         self._sidebar_header_lbl.configure(text=t("settings_sidebar_header"))
         for key, btn in self._nav_buttons.items():
             btn.configure(text=t(f"tab_{key.lower()}"))
-        self._show_tab(self._active_tab)
+        self._show_tab(self._active_tab, again=True)
 
     def _on_language_change(self, value: str):
         new_lang = LANGUAGE_OPTIONS.get(value, value if value in Config.SUPPORTED_LANGUAGES else None)
@@ -891,12 +1414,12 @@ class SettingsDialog(_Dialog):
 class App(ctk.CTk):
     _WIDTH = 880
     _HEIGHT = 700
+    _BAR_HEIGHT = 44        # the log and the start button beside it
     _POLL_MS = 100
 
     def __init__(self):
         Config.load_settings()
-        ctk.set_appearance_mode("dark")
-        ctk.set_default_color_theme("blue")
+        ctk.set_appearance_mode(appearance_mode())
         super().__init__()
         self.configure(fg_color=Theme.BG)
         # Ctrl+A selects all, as on other desktops, with Caps Lock or Shift too: Tk on X11 makes Ctrl+A an Emacs key that
@@ -921,6 +1444,7 @@ class App(ctk.CTk):
         self._log_window = None
         self._custom_menu = None
         self._other_lines: list[str] = []    # lines of the queue box without a supported URL, kept through a batch
+        self._progress = self._shown_progress = None     # arguments of _on_download_progress(); None: nothing downloads
         # Callables queued by worker threads, executed in the Tk main loop.
         self._ui_calls: queue.SimpleQueue = queue.SimpleQueue()
 
@@ -964,7 +1488,7 @@ class App(ctk.CTk):
 
         # Disable start button during update
         self._updating = True
-        self._start_btn.configure(state="disabled", text=t("btn_checking_updates"))
+        self._start_btn.configure(state="disabled", fg_color=Theme.BOX_BG, text=t("btn_checking_updates"))
         threading.Thread(target=self._startup_update, daemon=True).start()
 
     # --- Termination signals ---
@@ -1012,6 +1536,10 @@ class App(ctk.CTk):
             except Exception:
                 self._logger.exception("UI callback failed")
         self._gui_handler.drain()
+        try:
+            self._show_progress()
+        except Exception:       # like a callback above: whatever is wrong with the progress, this loop must go on
+            self._logger.exception("UI callback failed")
         if not self._closing:
             try:
                 self._poll_id = self.after(self._POLL_MS, self._poll_ui)
@@ -1027,10 +1555,6 @@ class App(ctk.CTk):
             except tk.TclError:
                 pass
             self._poll_id = None
-        try:
-            self._progress.stop()
-        except tk.TclError:
-            pass
         if self._gui_handler:           # not made yet when the log file could not be opened
             self._logger.removeHandler(self._gui_handler)
         try:
@@ -1058,7 +1582,7 @@ class App(ctk.CTk):
     def _on_update_done(self):
         self._updating = False
         if not self._is_downloading:
-            self._start_btn.configure(state="normal", text=t("btn_download"))
+            self._start_btn.configure(state="normal", fg_color=Theme.ACCENT, text=t("btn_download"))
 
     def _load_initial_list(self):
         urls = []
@@ -1137,8 +1661,7 @@ class App(ctk.CTk):
 
         self._build_header()
         self._build_list_frame()
-        self._build_control_frame()
-        self._build_log_frame()
+        self._build_bottom_bar()
 
         self._toggle_widgets = [self._clear_btn, self._settings_btn, self._listbox]
 
@@ -1151,11 +1674,13 @@ class App(ctk.CTk):
 
     def _build_header(self):
         frame = ctk.CTkFrame(self, corner_radius=0, fg_color="transparent")
-        frame.grid(row=0, column=0, padx=24, pady=(18, 6), sticky="ew")
+        # 2 pixels left of everything below: a font leaves that much free in front of an "I", whose stem now stands
+        # exactly over the left edge of the boxes.
+        frame.grid(row=0, column=0, padx=(22, 24), pady=(15, 4), sticky="ew")
 
         ctk.CTkLabel(
             frame, text="InAmber",
-            font=Theme.font(20, bold=True), text_color=Theme.TEXT, anchor="w"
+            font=Theme.font(24, bold=True), text_color=Theme.TEXT, anchor="w"
         ).pack(anchor="w")
 
     def _build_list_frame(self):
@@ -1167,14 +1692,14 @@ class App(ctk.CTk):
         header = self._section_header(frame, 0)
         self._count_label = ctk.CTkLabel(
             header, text=t("queue_count", count=0),
-            font=Theme.font(), text_color=Theme.TEXT, anchor="w"
+            font=Theme.font(), text_color=Theme.MUTED, anchor="w"
         )
         self._count_label.grid(row=0, column=0, sticky="w")
 
         btn_bar = ctk.CTkFrame(header, fg_color="transparent")
         btn_bar.grid(row=0, column=1, sticky="e")
 
-        self._clear_btn = outline_button(btn_bar, t("btn_clear_list"), self._on_clear_list, 92, 30, 12)
+        self._clear_btn = outline_button(btn_bar, t("btn_clear_list"), self._on_clear_list, 80, 30, 12)
         self._clear_btn.pack(side="left", padx=(0, 8))
 
         self._settings_btn = outline_button(btn_bar, t("btn_settings"), self._on_settings, 80, 30, 12)
@@ -1188,47 +1713,49 @@ class App(ctk.CTk):
         # Middle-click (X11 primary selection) paste does not fire <KeyRelease>.
         self._listbox.bind("<ButtonRelease-2>", lambda e: self.after_idle(self._refresh_count))
         self._listbox.bind("<ButtonRelease-3>", self._on_listbox_right_click)
+        # Over the empty box, just behind its text cursor; the box gets the clicks ("break": and keeps the focus).
+        self._placeholder = ctk.CTkLabel(self._listbox, text="", height=20, font=Theme.font(), text_color=Theme.HINT)
+        for event in ("<Button-1>", "<ButtonRelease-2>", "<ButtonRelease-3>"):
+            self._placeholder.bind(event, lambda e, event=event: self._listbox._textbox.event_generate(
+                event, x=0, y=0, rootx=e.x_root, rooty=e.y_root) or "break")
+        self._refresh_count()
 
-    def _build_control_frame(self):
+    def _build_bottom_bar(self):
+        """The log, one line high (the newest record; a double click opens all of it), and the start button."""
         frame = ctk.CTkFrame(self, fg_color="transparent")
-        frame.grid(row=2, column=0, padx=24, pady=(0, 6), sticky="ew")
+        frame.grid(row=2, column=0, padx=24, pady=(0, 24), sticky="ew")
         frame.grid_columnconfigure(0, weight=1)
 
-        self._progress = ctk.CTkProgressBar(frame, mode="indeterminate", height=6,
-                                            fg_color=Theme.BORDER, progress_color=Theme.ACCENT,
-                                            corner_radius=Theme.CORNER_RADIUS)
-        self._progress.grid(row=0, column=0, padx=(0, 14), sticky="ew")
-        self._progress.set(0)
+        self._log_box = text_box(frame, height=self._BAR_HEIGHT, state="disabled", wrap="none", scrollbars=False)
+        self._log_box.grid(row=0, column=0, padx=(0, 12), sticky="ew")
+        self._download_line = DownloadLine(frame, height=self._BAR_HEIGHT)
+        self._download_line.grid(row=0, column=0, padx=(0, 12), sticky="ew")        # in the same place, over the log
+        self._download_line.hide()
+        self._fit_log_to_one_line()
 
         self._start_btn = ctk.CTkButton(
-            frame, text=t("btn_download"), width=148, height=44,
+            frame, text=t("btn_download"), width=148, height=self._BAR_HEIGHT,
             font=Theme.font(14, bold=True),
             fg_color=Theme.ACCENT, hover_color=Theme.ACCENT_HOVER, text_color=Theme.ON_ACCENT,
-            corner_radius=Theme.CORNER_RADIUS,
+            text_color_disabled=Theme.HINT, corner_radius=Theme.CORNER_RADIUS,
             command=self._on_start_download
         )
         self._start_btn.grid(row=0, column=1)
 
-    def _build_log_frame(self):
-        frame = ctk.CTkFrame(self, fg_color="transparent")
-        frame.grid(row=3, column=0, padx=24, pady=(0, 20), sticky="ew")
-        frame.grid_columnconfigure(0, weight=1)
-
-        header = self._section_header(frame, 0)
-        self._log_label = ctk.CTkLabel(
-            header, text=t("label_exec_log"), font=Theme.font(), text_color=Theme.TEXT, anchor="w"
-        )
-        self._log_label.grid(row=0, column=0, sticky="w")
-
-        btn_frame = ctk.CTkFrame(header, fg_color="transparent")
-        btn_frame.grid(row=0, column=1, sticky="e")
-        self._expand_log_btn = outline_button(btn_frame, t("btn_expand"), self._on_expand_log, 70, 26, 11)
-        self._expand_log_btn.pack(side="left", padx=(0, 8))
-        self._clear_log_btn = outline_button(btn_frame, t("btn_clear"), self._on_clear_log, 66, 26, 11)
-        self._clear_log_btn.pack(side="left")
-
-        self._log_box = text_box(frame, height=150, state="disabled", wrap="word")
-        self._log_box.grid(row=1, column=0, padx=0, pady=(0, 14), sticky="ew")
+    def _fit_log_to_one_line(self):
+        text, canvas = self._log_box._textbox, self._log_box._canvas
+        # Room for exactly one line, in the middle: CustomTkinter keeps the corner radius free around the text.
+        line = font_info(text, "metrics", "-linespace")
+        margin = Theme.CORNER_RADIUS + int(text.cget("borderwidth"))
+        self._log_box.configure(pady=max((self._BAR_HEIGHT - line) // 2 - margin, 0))
+        # The wheel moves by whole lines: Tk's own step of 50 pixels would stop between two of them.
+        for sequence, step in (("<Button-4>", -1), ("<Button-5>", 1)):
+            text.bind(sequence, lambda e, step=step: text.yview_scroll(step, "units") or "break")
+        for part in (text, canvas):                 # the canvas is the rim around the text
+            part.configure(cursor="hand2")
+        for part in (text, canvas, *self._download_line.parts):
+            # "break": Tk's own double click would select the word under the pointer.
+            part.bind("<Double-Button-1>", lambda e: self._on_expand_log() or "break")
 
     def refresh_language(self):
         self._close_custom_menu()
@@ -1236,12 +1763,13 @@ class App(ctk.CTk):
         self._clear_btn.configure(text=t("btn_clear_list"))
         self._settings_btn.configure(text=t("btn_settings"))
         self._start_btn.configure(text=self._start_btn_text())
-        self._log_label.configure(text=t("label_exec_log"))
-        self._expand_log_btn.configure(text=t("btn_expand"))
-        self._clear_log_btn.configure(text=t("btn_clear"))
         if _alive(self._log_window):
             self._log_window.title(t("log_expanded_title"))
         self._gui_handler.refresh_language()
+
+    def refresh_style(self):
+        ctk.set_appearance_mode(appearance_mode())      # every CustomTkinter widget takes its other colour
+        self._gui_handler.refresh_colors()
 
     # --- Logger ---
     def _init_logger(self):
@@ -1313,15 +1841,12 @@ class App(ctk.CTk):
         except tk.TclError:
             return
 
-        self._custom_menu = ctk.CTkFrame(
-            self, bg_color=Theme.BOX_BG, fg_color=Theme.BOX_BG, border_color=Theme.BORDER,
-            border_width=1, corner_radius=Theme.CORNER_RADIUS
-        )
+        self._custom_menu = Popup(self)
 
         def menu_item(text, command, pady):
             ctk.CTkButton(
                 self._custom_menu, text=text, fg_color="transparent",
-                text_color=Theme.TEXT, hover_color=Theme.BTN_HOVER,
+                text_color=Theme.TEXT, hover_color=Theme.HOVER,
                 corner_radius=Theme.CORNER_RADIUS, height=32, anchor="w", command=command
             ).pack(fill="x", padx=4, pady=pady)
 
@@ -1329,13 +1854,10 @@ class App(ctk.CTk):
         ctk.CTkFrame(self._custom_menu, fg_color=Theme.BORDER, height=1).pack(fill="x", padx=4, pady=2)
         menu_item(t("btn_clear_list"), self._on_clear_list, (2, 4))
 
-        self._custom_menu.update_idletasks()
-        mw = self._custom_menu.winfo_reqwidth()
-        mh = self._custom_menu.winfo_reqheight()
+        mw, mh = self._custom_menu.needed_size()
         x = max(0, min(event.x_root - self.winfo_rootx(), self.winfo_width() - mw - 8))
         y = max(0, min(event.y_root - self.winfo_rooty(), self.winfo_height() - mh - 8))
-        self._custom_menu.place(x=x, y=y)
-        self._custom_menu.lift()
+        self._custom_menu.show(x, y)
 
     def _on_clear_list(self):
         self._close_custom_menu()
@@ -1350,9 +1872,6 @@ class App(ctk.CTk):
             self._settings_window.focus()
             return
         self._settings_window = SettingsDialog(self, logger=self._logger)
-
-    def _on_clear_log(self):
-        self._gui_handler.clear()
 
     def _on_expand_log(self):
         if _alive(self._log_window):
@@ -1388,6 +1907,11 @@ class App(ctk.CTk):
         self._count_label.configure(
             text=t("queue_count", count=len(valid_urls))
         )
+        self._placeholder.configure(text=t("placeholder_urls"))
+        if self._listbox.compare("end-1c", "==", "1.0"):
+            self._placeholder.place(x=12, y=9)
+        else:
+            self._placeholder.place_forget()
 
     def _start_btn_text(self) -> str:
         if self._is_downloading:
@@ -1399,11 +1923,12 @@ class App(ctk.CTk):
         for w in self._toggle_widgets:
             w.configure(state=state)
         # While downloading the same button stops the download instead of being disabled.
-        self._start_btn.configure(state="normal", text=t("btn_stop") if downloading else t("btn_download"))
+        self._start_btn.configure(state="normal", fg_color=Theme.ACCENT,
+                                  text=t("btn_stop") if downloading else t("btn_download"))
 
     def _on_stop_download(self):
         self._logger.info("Download stopped by the user.")
-        self._start_btn.configure(state="disabled")     # until the worker thread has wound down
+        self._start_btn.configure(state="disabled", fg_color=Theme.BOX_BG)     # until the worker has wound down
         ProcessManager.cancel()
 
     def _on_start_download(self):
@@ -1424,22 +1949,39 @@ class App(ctk.CTk):
         self._other_lines = [line for line in self._box_lines() if not extract_urls(line)]
         self._is_downloading = True
         self._set_ui_state(downloading=True)
-        self._progress.start()
 
         self._logger.info("=" * 44)
         self._logger.info("Starting download task for %d URL(s).", len(urls))
 
         ProcessManager.clear_cancel()
-        DownloadThread(urls=urls, on_finish=self._on_download_done).start()
+        DownloadThread(urls=urls, on_finish=self._on_download_done, on_progress=self._on_download_progress).start()
 
     def _on_download_done(self, pending: list[str]):
         # Called from the worker thread.
         self._call_in_ui(self._reset_controls, pending)
 
+    def _on_download_progress(self, progress: Progress | None, number: int, count: int):
+        # Called from another thread, up to hundreds of times a second: _poll_ui() shows the newest one.
+        self._progress = (progress, number, count) if progress else None
+
+    def _show_progress(self):
+        if self._progress == self._shown_progress:
+            return
+        self._shown_progress = self._progress
+        if self._shown_progress is None:
+            self._download_line.hide()
+            return
+        progress, number, count = self._shown_progress
+        key = "progress_batch" if count > 1 else "progress_one"
+        text = t(key, title=progress.title, number=number, count=count)
+        if progress.total:
+            fraction = min(progress.done / progress.total, 1.0)
+            self._download_line.show(text, f"{int(fraction * 100)}%", fraction)
+        else:
+            self._download_line.show(text, f"{progress.done / 1_000_000:.1f} MB", 0.0)
+
     def _reset_controls(self, pending: list[str] | None = None):
         self._is_downloading = False
-        self._progress.stop()
-        self._progress.set(0)
         # Re-enable first: a disabled CTkTextbox silently ignores insert/delete.
         self._set_ui_state(downloading=False)
         self._listbox.delete("1.0", "end")

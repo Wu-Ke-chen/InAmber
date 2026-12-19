@@ -222,12 +222,12 @@ class BrowserCookieManager:
                     self._detected_browser = browser
                     self._detected_profile = self._profile_dir(browser, db_path)
                     self._logger.info(
-                        "🔍 Detected browser logged into %s: %s (%s)",
+                        "Detected browser logged into %s: %s (%s)",
                         self.site.name, browser, self._detected_profile
                     )
                     return browser
 
-        self._logger.warning("⚠️ No browser logged into %s was detected.", self.site.name)
+        self._logger.warning("! No browser logged into %s was detected.", self.site.name)
         return None
 
     @staticmethod
@@ -275,7 +275,7 @@ class BrowserCookieManager:
             # 0600: the file contains the account session token.
             atomic_write_lines(path, lines, mode=0o600)
         except OSError as e:
-            self._logger.warning("⚠️ Cannot write %s: %s", path, e)
+            self._logger.warning("! Cannot write %s: %s", path, e)
             return False
         return True
 
@@ -302,7 +302,7 @@ class BrowserCookieManager:
             private = tempfile.TemporaryDirectory(prefix=_SNAPSHOT_PREFIX, dir=_snapshot_folder(),
                                                   ignore_cleanup_errors=True)
         except OSError as e:
-            self._logger.warning("⚠️ Cannot write %s: %s", _snapshot_folder(), e)
+            self._logger.warning("! Cannot write %s: %s", _snapshot_folder(), e)
             yield args
             return
         with private as folder:
@@ -332,12 +332,12 @@ class BrowserCookieManager:
             # Chromium's are encrypted: only yt-dlp can read them.
             if browser == "firefox" or self._test_browser_cookies(spec):
                 self._logger.info(
-                    "✅ Browser cookies available (%s), will be used automatically", browser
+                    "✓ Browser cookies available (%s), will be used automatically", browser
                 )
                 self._cookie_args = ["--cookies-from-browser", spec]
                 return True
             self._logger.warning(
-                "⚠️ yt-dlp failed to extract cookies from %s, trying fallback...", browser
+                "! yt-dlp failed to extract cookies from %s, trying fallback...", browser
             )
 
         if self._check_cookies_file():
@@ -355,7 +355,7 @@ class BrowserCookieManager:
                 return False
 
         self._logger.warning(
-            "⚠️ Cannot acquire cookies, will attempt download as guest (success rate is extremely low)."
+            "! Cannot acquire cookies, will attempt download as guest (success rate is extremely low)."
         )
         self._logger.warning(
             "   It is recommended to log into %s in your browser and try again.", self.site.name
@@ -373,10 +373,10 @@ class BrowserCookieManager:
         dbs = self._cookie_dbs(browser)
         spec = self._browser_spec(browser, self._profile_dir(browser, dbs[0]) if dbs else None)
         if self._test_browser_cookies(spec):
-            self._logger.info("✅ Browser cookies available (%s), will be used automatically", browser)
+            self._logger.info("✓ Browser cookies available (%s), will be used automatically", browser)
             return ["--cookies-from-browser", spec]
         self._logger.warning(
-            "⚠️ Could not read any cookies from %s (Settings → Advanced): other sites are downloaded as a guest.",
+            "! Could not read any cookies from %s (Settings → Advanced): other sites are downloaded as a guest.",
             browser
         )
         return []
@@ -400,7 +400,7 @@ class BrowserCookieManager:
     def _check_cookies_file(self) -> bool:
         name, path = self.site.cookies_name, self.cookies_file
         if not os.path.exists(path):
-            self._logger.warning("⚠️ %s not found, will attempt download as guest.", name)
+            self._logger.warning("! %s not found, will attempt download as guest.", name)
             return False
 
         # The file holds a session token: make sure other users cannot read it.
@@ -414,13 +414,13 @@ class BrowserCookieManager:
             with open(path, 'r', encoding='utf-8') as f:
                 content = f.read()
         except (OSError, UnicodeDecodeError) as e:
-            self._logger.warning("⚠️ Cannot read %s: %s", name, e)
+            self._logger.warning("! Cannot read %s: %s", name, e)
             return False
 
         missing = [c for c in self.site.required_cookies if f"\t{c}\t" not in content]
         if missing:
             self._logger.warning(
-                "⚠️ %s is missing key login cookies: %s", name, ", ".join(missing)
+                "! %s is missing key login cookies: %s", name, ", ".join(missing)
             )
             self._logger.warning(
                 "   %s restricts media access for guests. Most videos will fail to download.",
@@ -431,6 +431,6 @@ class BrowserCookieManager:
             )
             return False
 
-        self._logger.info("✅ %s authentication is valid (%s)",
+        self._logger.info("✓ %s authentication is valid (%s)",
                           name, " + ".join(self.site.required_cookies))
         return True

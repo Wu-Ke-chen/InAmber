@@ -13,6 +13,7 @@ PKG_DIR = Path(__file__).resolve().parents[1] / "inamber"
 # __init__ is -1: every module may import it and it may import none, because importing any submodule runs it first.
 LAYERS = {
     "__init__": -1,
+    "chooser": 0,       # a program of its own: it imports nothing of the package
     "file_utils": 0,
     "config": 1,
     "sites": 2,

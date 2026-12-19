@@ -17,12 +17,55 @@ from unittest import mock
 
 from common import (
     Base, Config, LockManager, PROJECT, ProcessManager, QueueManager, REAL_YTDLP, ShutdownRequested,
-    atomic_write_lines, process_alive, read_lines, setup_logger, write_fake_ytdlp,
+    atomic_write_lines, process_alive, read_lines, reset_shutdown, setup_logger, write_fake_ytdlp,
 )
-from inamber.system import host_env, rename_old_data_files
+from inamber.system import desktop_prefers_light, host_env, rename_old_data_files
 
 
 HAS_DISPLAY = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
+class TestTheLookOfTheDesktop(Base):
+    """desktop_prefers_light() asks the desktop portal with gdbus, here a script that answers in its place."""
+
+    def ask(self, script: str | None, **env) -> bool:
+        folder = tempfile.mkdtemp(dir=self.base)
+        if script is not None:
+            with open(os.path.join(folder, "gdbus"), "w") as f:
+                f.write("#!/bin/sh\n" + script + "\n")
+            os.chmod(f.name, 0o755)
+        path = f"{folder}:/usr/bin:/bin" if script is not None else folder
+        with mock.patch.dict(os.environ, {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/nowhere", "PATH": path, **env}):
+            return desktop_prefers_light()
+
+    def test_only_a_wish_for_light_is_one(self):
+        for answer, light in (("(<<uint32 2>>,)", True), ("(<<uint32 1>>,)", False), ("(<<uint32 0>>,)", False),
+                              ("", False)):
+            self.assertEqual(self.ask(f"echo '{answer}'"), light, answer)
+        self.assertFalse(self.ask("echo 'Error: no such interface' >&2; exit 1"))
+
+    def test_a_desktop_that_cannot_answer_does_not_hold_up_the_start(self):
+        started = time.time()
+        self.assertFalse(self.ask("exec sleep 30"))
+        self.assertLess(time.time() - started, 5)
+        self.assertFalse(self.ask(None))                                        # no gdbus on this system
+        asked = os.path.join(self.base, "asked")
+        self.assertFalse(self.ask(f"touch {asked}; echo '(<<uint32 2>>,)'", DBUS_SESSION_BUS_ADDRESS=""))
+        self.assertFalse(os.path.exists(asked))                                 # no session bus: gdbus would start one
+
+
+class TestResettingBetweenTests(unittest.TestCase):
+    """reset_shutdown() of the test helpers: the next test starts with a ProcessManager that is not stopped."""
+
+    def test_a_stop_and_a_shutdown_do_not_outlive_the_test_that_made_them(self):
+        self.addCleanup(reset_shutdown)
+        for stop in (ProcessManager.cancel, ProcessManager.kill_all):
+            with self.subTest(stop=stop.__name__):
+                stop()
+                with self.assertRaises(ShutdownRequested):          # CancelRequested, after a Stop, is one too
+                    ProcessManager.run(["true"])
+                reset_shutdown()
+                self.assertEqual(ProcessManager.run(["true"]).returncode, 0)
 
 
 class TestFiles(Base):

@@ -1,10 +1,13 @@
 """Download logic: DownloaderCore (one URL, with retries) and DownloadThread (a whole batch)."""
+import contextlib
 import hashlib
+import json
 import logging
 import os
 import re
 import subprocess
 import threading
+from typing import NamedTuple
 
 from .config import Config
 from .cookies import BrowserCookieManager
@@ -32,6 +35,60 @@ PAGE_EXTRACTORS = (
     "CamtasiaEmbed", "DetikEmbed", "ElementorEmbed", "PlyrEmbed", "SibnetEmbed", "Viously",
 )
 
+# Config.FORMAT mostly gets a video in two files, the video and then its audio, and yt-dlp's reports on one of them say
+# nothing about the other. These arguments note, before the download, how many there are and their size together.
+_NOTE_BOTH_FILES = ("--parse-metadata", ("before_dl:%(requested_formats&2|1)s %(filesize_approx|0)s"
+                                         ":%(inamber_files)s %(inamber_size)s"))
+# What yt-dlp prints each time it reports how far a download has come: a line with this mark and a JSON list.
+_PROGRESS_MARK = "[InAmber] "
+_PROGRESS_FIELDS = (
+    "%(progress.downloaded_bytes,progress.total_bytes|0)d",
+    "%(progress.total_bytes,progress.total_bytes_estimate|0)d",     # 0: unknown, as for a live stream
+    "%(info.inamber_files|1)d",
+    "%(info.inamber_size|0)d",                                      # of all files together; 0: unknown
+    "%(info.filesize,info.filesize_approx|0)d",                     # of this one
+    '%(info.vcodec|"")j',                                           # "none": an audio file
+    '%(info.title.:200|"")j',
+)
+_PROGRESS_TEMPLATE = f"download:{_PROGRESS_MARK}[" + ", ".join(_PROGRESS_FIELDS) + "]"
+# yt-dlp numbers the lines ("2: ...") when it downloads several files at the same time.
+_PROGRESS_LINE = re.compile(rf"(?:\d+: )?{re.escape(_PROGRESS_MARK)}(.*)")
+
+
+class Progress(NamedTuple):
+    """How far the video that is being downloaded has come."""
+    title: str
+    done: int           # bytes
+    total: int          # bytes; 0 when nobody knows (a live stream)
+
+    @classmethod
+    def parse(cls, fields: str) -> "Progress | None":
+        """From the JSON list of _PROGRESS_TEMPLATE. None for anything else, whatever it is (yt-dlp updates itself, and
+        another version may print other things): a step of the bar is missing then, and the download goes on."""
+        try:
+            done, total, files, size_of_both, size, vcodec, title = json.loads(fields)
+        except (ValueError, TypeError):         # not JSON; JSON that is not a list of seven
+            return None
+        # type() is int: not a bool, a float (NaN and infinity too) or a string. A size far above any file is no size.
+        counts = (done, total, files, size_of_both, size)
+        if not (all(type(n) is int and 0 <= n < 1 << 60 for n in counts) and isinstance(vcodec, str)
+                and isinstance(title, str)):
+            return None
+        if files == 2 and total:
+            # The video or its audio: one bar for both, not one for each. Where the site does not tell their sizes
+            # (HLS, DASH), the audio is taken for a tenth of both.
+            is_audio = vcodec == "none"
+            if 0 < size < size_of_both:
+                other = size_of_both - size
+            else:
+                other = total * 9 if is_audio else total // 9
+            total += other
+            if is_audio:                    # the video is there already
+                done += other
+        # One line. Half a character, where a site cut a title in the middle of an emoji, is nothing Tk could show.
+        title = " ".join(title.split()).encode("utf-8", "replace").decode("utf-8")
+        return cls(title, done, total)
+
 
 def _own_id_for_page_results(url: str) -> list[str]:
     """yt-dlp arguments that give the results of PAGE_EXTRACTORS (a direct media link, a manifest, the videos of a page
@@ -51,9 +108,13 @@ def _own_id_for_page_results(url: str) -> list[str]:
 
 
 class DownloaderCore:
-    def __init__(self, logger: logging.Logger, cookie_managers: dict[str, BrowserCookieManager] | None = None):
+    def __init__(self, logger: logging.Logger, cookie_managers: dict[str, BrowserCookieManager] | None = None,
+                 on_progress=lambda progress: None):
+        """on_progress is called with a Progress each time yt-dlp reports one, from a thread of its own, and with None
+        when yt-dlp has ended."""
         self._logger = logger
         self._cookie_mgrs = dict(cookie_managers or {})   # Site.name -> manager
+        self._on_progress = on_progress
         self.network_failure = False    # the last run() failed because the network is down
 
     def cookies_for(self, site: Site) -> BrowserCookieManager:
@@ -68,7 +129,7 @@ class DownloaderCore:
         for site in sites.values():
             if not self.cookies_for(site).ensure_cookies():
                 self._logger.warning(
-                    "⚠️ No valid %s authentication detected. Attempting download anyway "
+                    "! No valid %s authentication detected. Attempting download anyway "
                     "(success rate may be low).", site.name
                 )
 
@@ -77,15 +138,20 @@ class DownloaderCore:
             Config.YT_DLP_EXE,
             # Otherwise yt-dlp also reads a yt-dlp.conf from the -P folder, which may be shared with other people.
             "--ignore-config",
-            # Its progress comes as updates separated by \r, which the log would show as one line each (hundreds per
-            # failed attempt, pushing yt-dlp's error out of the log panel). Nothing here shows progress.
-            "--no-progress",
+            # Its progress, for _follow_progress(): a line at most ten times a second. yt-dlp reports after each read,
+            # and reads more and more at once, up to a second's worth: in steps of 64 KB the bar moves evenly. This made
+            # no download slower (measured from 0.2 to 110 MB/s) and HLS, with its many small files, 45% faster; without
+            # the limit of ten a second, HLS took 74% longer.
+            "--newline", "--progress-template", _PROGRESS_TEMPLATE, "--progress-delta", "0.1",
+            "--buffer-size", "64K", "--no-resize-buffer",
             "-f", site.ytdlp_format if site and site.ytdlp_format else Config.FORMAT,
             "-S", Config.FORMAT_SORT,
             # Fragments of a segmented (HLS) format, several at once. A plain file comes in one request: no
             # --http-chunk-size, whose range requests yt-dlp sends one after another (18% to 176% slower, measured).
             "-N", str(Config.CONCURRENT_FRAGMENTS),
         ]
+        if not (site and site.ytdlp_format):
+            cmd.extend(_NOTE_BOTH_FILES)
         cmd.extend(cookie_args)
         cmd.extend([
             "-P", Config.DOWNLOAD_DIR,
@@ -103,18 +169,52 @@ class DownloaderCore:
         cmd.extend(["--no-playlist", "--", url])
         return cmd
 
+    @contextlib.contextmanager
+    def _follow_progress(self):
+        """Gives (stdout, other) for one run of yt-dlp: a pipe that is read while yt-dlp runs, its progress handed to
+        on_progress, and a list that gets the other lines.
+
+        ProcessManager.run() returns what a child printed only when it has ended. The progress stays out of the list:
+        the log shows that when a download fails, and hundreds of such lines pushed yt-dlp's error out of it.
+        """
+        other: list[str] = []
+        read_end, write_end = os.pipe()
+
+        def read():
+            with open(read_end, errors="replace") as lines:         # as text=True in ProcessManager.run()
+                for line in lines:
+                    # One line must never stop the reading: a reader that has stopped closes the pipe, yt-dlp ends on it
+                    # with the next line it writes, and a download that was fine counts as failed (-13, SIGPIPE).
+                    try:
+                        report = _PROGRESS_LINE.match(line)
+                        progress = report and Progress.parse(report[1])
+                        if progress:
+                            self._on_progress(progress)
+                    except Exception:  # noqa: BLE001 - see above
+                        progress = None
+                    if not progress:
+                        other.append(line)      # not a report, or not one that can be used: yt-dlp's output as any
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        try:
+            yield write_end, other
+        finally:
+            os.close(write_end)         # the last copy: yt-dlp has ended, and so does the reader now
+            reader.join()
+            self._on_progress(None)
+
     def run(self, url: str) -> bool:
         """Downloads one URL. Raises ShutdownRequested if the application is closing."""
         self.network_failure = False        # an answer about this URL only, also when it is turned away below
         site = find_site(url)
         if site is None:
-            self._logger.error("❌ Unsupported site, skipping: %s", url)
+            self._logger.error("✗ Unsupported site, skipping: %s", url)
             return False
 
         original_url = url
         url = site.normalize(url)
         if url != original_url:
-            self._logger.info("🔗 URL normalized: %s → %s", original_url, url)
+            self._logger.info("URL normalized: %s → %s", original_url, url)
 
         cookies = self.cookies_for(site)
         non_retryable = (*Config.NON_RETRYABLE_PATTERNS, *site.non_retryable)
@@ -122,49 +222,51 @@ class DownloaderCore:
         for attempt in range(1, Config.MAX_RETRIES + 1):
             self._logger.info("[%d/%d] Preparing download: %s", attempt, Config.MAX_RETRIES, url)
             try:
-                with cookies.cookie_args() as cookie_args:        # for Firefox: a copy that lives as long as this run
+                # cookie_args: for Firefox, a copy that lives as long as this run
+                with cookies.cookie_args() as cookie_args, self._follow_progress() as (stdout, printed):
                     result = ProcessManager.run(
                         self._base_cmd(url, cookie_args, site), check=True,
-                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                        stdout=stdout, stderr=subprocess.PIPE, text=True,
                     )
                 if result.stderr:
                     for line in result.stderr.strip().splitlines():
                         self._logger.debug("  yt-dlp: %s", line)
-                self._logger.info("✅ Download successful")
+                self._logger.info("✓ Download successful")
                 return True
             except OSError as e:
                 # The binary is missing or not executable: retrying cannot help, and letting the
                 # exception escape used to abort the whole batch.
-                self._logger.error("❌ Cannot execute yt-dlp: %s", e)
+                self._logger.error("✗ Cannot execute yt-dlp: %s", e)
                 return False
             except subprocess.CalledProcessError as e:
-                # What went wrong is what yt-dlp reports on stderr. Its stdout carries progress lines such as
+                # What went wrong is what yt-dlp reports on stderr. Its stdout carries lines such as
                 # "[download] Destination: <title>", and a title can hold any phrase ("does not exist", "timed out").
                 errors = e.stderr or ""
                 self.network_failure = any(pat in errors for pat in NETWORK_ERRORS)
 
-                self._logger.warning(
-                    "❌ Download failed (attempt %d/%d): return code %d",
+                self._logger.error(
+                    "✗ Download failed (attempt %d/%d): return code %d",
                     attempt, Config.MAX_RETRIES, e.returncode
                 )
-                output = errors + (e.stdout or "")        # the log shows both
+                output = errors + "".join(printed)        # the log shows both
                 if output.strip():
                     for line in output.strip().splitlines():
-                        # "[MetadataParser]" lines are about the ids of _own_id_for_page_results (the program passes no
-                        # other such argument), e.g. "Could not interpret ..." for every other extractor's result.
+                        # "[MetadataParser]" lines are about the --parse-metadata arguments, which are all the program's
+                        # own, e.g. "Could not interpret ..." for a result _own_id_for_page_results is not about.
                         if line.strip() and not line.startswith("[MetadataParser]"):
-                            self._logger.warning("  yt-dlp: %s", line.strip())
+                            log = self._logger.error if line.startswith("ERROR") else self._logger.warning
+                            log("  yt-dlp: %s", line.strip())
 
                 # Only for a guest: with the login cookies sent, X's answer means what it says (no video there).
                 if site.login_error and site.login_error in errors and not cookies.get_cookie_args():
                     self._logger.error(
-                        "💡 Hint: This error usually means you are not logged into %s.", site.name
+                        "Hint: This error usually means you are not logged into %s.", site.name
                     )
                     self._logger.error("   %s", site.login_hint)
 
                 if any(pat in errors for pat in non_retryable):
                     self._logger.error(
-                        "⚠️ Unrecoverable error detected, skipping retries: %s", url
+                        "! Unrecoverable error detected, skipping retries: %s", url
                     )
                     return False
 
@@ -175,7 +277,7 @@ class DownloaderCore:
                     if ProcessManager.wait(Config.RETRY_DELAY):
                         ProcessManager.raise_if_stopped()
                 else:
-                    self._logger.error("⚠️ Reached the maximum number of attempts, giving up on download: %s", url)
+                    self._logger.error("! Reached the maximum number of attempts, giving up on download: %s", url)
         return False
 
 
@@ -184,11 +286,14 @@ class DownloadThread(threading.Thread):
 
     on_finish(pending) is called with the URLs that still need to be downloaded
     (empty on normal completion) unless the application is shutting down.
+    on_progress(progress, number, count) is called, from some other thread, with the Progress of URL *number* of *count*
+    while it is downloaded, and with None when its download has ended.
     """
-    def __init__(self, urls: list[str], on_finish):
+    def __init__(self, urls: list[str], on_finish, on_progress=lambda progress, number, count: None):
         super().__init__(daemon=True)
         self.urls = urls
         self._on_finish = on_finish
+        self._on_progress = on_progress
         self._logger = logging.getLogger("inamber")
         try:
             self._stale_list: set[str] = set(read_lines(Config.LIST_FILE))
@@ -242,7 +347,8 @@ class DownloadThread(threading.Thread):
                 self._logger.error("Cannot use the download folder %s: %s", Config.DOWNLOAD_DIR, problem[1])
                 return
 
-            core = DownloaderCore(self._logger)
+            # i: the URL of the loop below that core.run() is at.
+            core = DownloaderCore(self._logger, on_progress=lambda progress: self._on_progress(progress, i, len(urls)))
             core.prepare(urls)
             success_count = failed_count = 0
             offline: list[str] = []     # failed only because the network is down: kept, not recorded as failed
@@ -273,7 +379,7 @@ class DownloadThread(threading.Thread):
                     offline.append(url)
                     streak += 1
                     if streak >= OFFLINE_STREAK_LIMIT:
-                        self._logger.warning(
+                        self._logger.error(
                             "The network seems to be down (%d failure(s) in a row); stopping. "
                             "%d URL(s) stay in the list.", streak, len(offline) + len(urls) - i
                         )
@@ -288,11 +394,11 @@ class DownloadThread(threading.Thread):
 
             self._logger.info("=" * 44)
             self._logger.info(
-                "🎉 Task complete! Successfully downloaded %d / %d video(s).",
+                "Task complete! Successfully downloaded %d / %d video(s).",
                 success_count, len(urls)
             )
             if failed_count:
-                self._logger.warning("Some URLs failed to download. Check failed_urls.txt for details.")
+                self._logger.error("Some URLs failed to download. Check failed_urls.txt for details.")
 
         except CancelRequested:
             # Not a shutdown: _finish() still runs and hands the unfinished URLs back to the list.

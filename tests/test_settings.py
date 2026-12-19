@@ -216,6 +216,413 @@ class TestTheBrowserForOtherSites(unittest.TestCase):
 
 
 @unittest.skipUnless(HAS_DISPLAY, "no display available")
+class TestInterfaceStyle(unittest.TestCase):
+    """Settings → General: the look of all windows. "default" goes with the desktop."""
+
+    def setUp(self):
+        self.base = new_base()
+        self.addCleanup(shutil.rmtree, self.base, ignore_errors=True)
+
+    def test_it_is_saved_and_loaded(self):
+        for style in Config.SUPPORTED_STYLES:
+            with self.subTest(style=style):
+                Config.STYLE = style
+                self.assertTrue(Config.save_settings())
+                Config.STYLE = "unknown"
+                Config.load_settings()
+                self.assertEqual(Config.STYLE, style)
+        for value in (None, 1, ["dark"], "neon", "Dark"):
+            with self.subTest(value=value):
+                with open(Config.SETTINGS_FILE, "w", encoding="utf-8") as f:
+                    json.dump({"style": value}, f)
+                Config.STYLE = "light"
+                Config.load_settings()
+                self.assertEqual(Config.STYLE, "light")
+
+    @unittest.skipUnless(HAS_DISPLAY, "no display available")
+    def test_only_the_default_asks_the_desktop(self):
+        for style, desktop_is_light, look in (("default", True, "light"), ("default", False, "dark"),
+                                              ("light", False, "light"), ("dark", True, "dark")):
+            with self.subTest(style=style, desktop_is_light=desktop_is_light), \
+                    mock.patch.object(gui, "desktop_prefers_light", return_value=desktop_is_light) as ask:
+                Config.STYLE = style
+                self.assertEqual(gui.appearance_mode(), look)
+                self.assertEqual(ask.called, style == "default")
+
+    @unittest.skipUnless(HAS_DISPLAY, "no display available")
+    def test_a_click_changes_all_windows_and_lasts(self):
+        app = gui.App()
+        self.addCleanup(force_close_app, app)
+        self.assertTrue(pump(app, lambda: not app._updating, 10))
+        app._on_expand_log()
+        app._on_settings()
+        pump(app, timeout=0.2)
+        dlg, theme = app._settings_window, gui.Theme
+        switch, language = dlg._style_switch, dlg._lang_opt.master
+        self.assertEqual([getattr(switch, f"winfo_{what}")() for what in ("rootx", "width", "height")],
+                         [getattr(language, f"winfo_{what}")() for what in ("rootx", "width", "height")])
+        for style, n in (("light", 0), ("dark", 1), ("light", 0)):
+            with self.subTest(style=style):
+                switch._fields[style][1].event_generate("<Button-1>")
+                pump(app, timeout=0.1)
+                self.assertEqual((Config.STYLE, gui.ctk.get_appearance_mode().lower()), (style, style))
+                self.assertEqual(
+                    [s for s, (field, _) in switch._fields.items() if field.cget("fg_color") == theme.HOVER], [style])
+                # What CustomTkinter does not recolour by itself: the selection, and the lines of the log by level.
+                for box in (app._listbox, dlg._dir_entry, *app._gui_handler.textboxes):
+                    self.assertEqual([box._textbox.cget(option) for option in (
+                        "background", "selectbackground", "inactiveselectbackground", "selectforeground")],
+                        [theme.BOX_BG[n], theme.SELECTION[n], theme.SELECTION[n], theme.TEXT[n]])
+                for box in app._gui_handler.textboxes:
+                    self.assertEqual(box.tag_cget("ERROR", "foreground"), theme.ERROR[n])
+        app._on_closing(confirm=False)
+        reset_shutdown()
+        Config.STYLE = "default"
+        again = gui.App()
+        self.addCleanup(force_close_app, again)
+        self.assertEqual((Config.STYLE, gui.ctk.get_appearance_mode()), ("light", "Light"))
+
+
+class OpenSettings(unittest.TestCase):
+    """With the Settings window open."""
+
+    def setUp(self):
+        self.base = new_base()
+        self.addCleanup(shutil.rmtree, self.base, ignore_errors=True)
+        self.app = gui.App()
+        self.addCleanup(force_close_app, self.app)
+        self.app._on_settings()
+        self.dlg = self.app._settings_window
+        self.assertTrue(pump(self.app, self.dlg.winfo_viewable))
+
+    def walk(self, widget):
+        yield widget
+        for child in widget.winfo_children():
+            yield from self.walk(child)
+
+    def popups(self):
+        return [w for w in self.dlg.winfo_children() if isinstance(w, gui.Popup)]
+
+    def assert_round_and_inside_the_window(self, popup):
+        self.assertEqual((popup.cget("corner_radius"), popup.cget("border_width")), (gui.Theme.CORNER_RADIUS, 1))
+        x, y = popup.winfo_rootx() - self.dlg.winfo_rootx(), popup.winfo_rooty() - self.dlg.winfo_rooty()
+        self.assertTrue(0 <= x <= self.dlg.winfo_width() - popup.winfo_width(), x)
+        self.assertTrue(0 <= y <= self.dlg.winfo_height() - popup.winfo_height(), y)
+
+
+@unittest.skipUnless(HAS_DISPLAY, "no display available")
+class TestTheListOfAnOptionMenu(OpenSettings):
+    """It was a tk.Menu, a window of its own with square corners. Now it is a box in the Settings window, as round as
+    everything else there, and does what the menu did."""
+    MENUS = (("General", "_lang_opt"), ("Advanced", "_retry_opt"), ("Advanced", "_fmt_opt"),
+             ("Advanced", "_browser_opt"))
+
+    def open(self, name, tab="Advanced"):
+        """A click on the option menu *name*; returns it and its list, which has the keyboard."""
+        self.dlg._show_tab(tab)
+        pump(self.app, timeout=0.05)
+        menu = getattr(self.dlg, name)
+        for event in ("<Button-1>", "<ButtonRelease-1>"):
+            menu._text_label.event_generate(event, x=3, y=3)
+        pump(self.app, timeout=0.05)
+        menu._list.focus_force()
+        pump(self.app, lambda: self.app.focus_get() is menu._list)
+        return menu, menu._list
+
+    def press(self, *keys):
+        for key in keys:
+            self.app.focus_get().event_generate(f"<{key}>")
+            self.app.update()
+
+    def test_every_one_is_round_and_shows_the_values_beside_its_menu(self):
+        for tab, name in self.MENUS:
+            with self.subTest(name):
+                menu, popup = self.open(name, tab)
+                self.assert_round_and_inside_the_window(popup)
+                self.assertEqual([row.cget("text") for row in popup._rows], menu.cget("values"))
+                self.assertEqual([row.cget("fg_color") == gui.Theme.HOVER for row in popup._rows],
+                                 [value == menu.get() for value in menu.cget("values")])         # the one in use
+                box = menu.master
+                self.assertEqual((popup.winfo_rootx(), popup.winfo_width()), (box.winfo_rootx(), box.winfo_width()))
+                self.assertEqual(popup.winfo_rooty(), box.winfo_rooty() + box.winfo_height() + 4)      # below it
+                self.assertFalse(menu._dropdown_menu.winfo_viewable())                  # CustomTkinter's square one
+                self.press("Escape")
+                self.assertEqual(self.popups(), [])
+
+    def resize(self, height: int):
+        """The window at its usual width or its smallest one, *height* high."""
+        width = 720 if height == 440 else 820
+        self.dlg.geometry(f"{width}x{height}")
+        self.assertTrue(pump(self.app, lambda: (self.dlg.winfo_width(), self.dlg.winfo_height()) == (width, height)))
+
+    def scroll_down(self, tab: str):
+        """The page of *tab*, as far down as it goes: its lowest menu is in sight."""
+        self.dlg._show_tab(tab)
+        pump(self.app, timeout=0.05)
+        self.dlg._page_area._parent_canvas.yview_moveto(1)
+        pump(self.app, timeout=0.05)
+
+    def test_it_comes_up_below_its_menu_in_a_small_window_too(self):
+        """The list of the browsers is taller than what was left below its menu: it came up above. The window is now
+        high enough for it, and a smaller one scrolls the page while the list is open."""
+        page = self.dlg._page_area
+        canvas = page._parent_canvas
+        self.assertEqual(self.dlg.winfo_height(), 680)
+        for height in (680, 440):
+            self.resize(height)
+            for tab, name in self.MENUS:
+                with self.subTest(height=height, menu=name):
+                    self.scroll_down(tab)
+                    before = canvas.canvasy(0), page.winfo_height()
+                    menu, popup = self.open(name, tab)
+                    box = menu.master
+                    self.assertEqual(popup.winfo_rooty(), box.winfo_rooty() + box.winfo_height() + 4)
+                    self.assert_round_and_inside_the_window(popup)
+                    self.assertEqual(popup.winfo_height(), 26 * len(menu.cget("values")) + 6)       # every row
+                    if height == 680:
+                        self.assertEqual(canvas.canvasy(0), before[0])
+                    elif name == "_browser_opt":
+                        self.assertGreater(canvas.canvasy(0), before[0])
+                    self.press("Escape")
+                    pump(self.app, timeout=0.05)
+                    self.assertEqual((canvas.canvasy(0), page.winfo_height()), before)    # the page is back
+                    self.assertEqual(page.grid_slaves(row=1), [])
+        errors = []
+        with mock.patch.object(gui.App, "report_callback_exception", lambda app, *error: errors.append(error)):
+            self.scroll_down("Advanced")
+            self.open("_browser_opt")
+            self.dlg._on_close()                                    # with the page scrolled and the list open
+            pump(self.app, timeout=0.05)
+        self.assertEqual(errors, [])
+
+    def test_the_click_that_opens_a_scrolled_list_chooses_nothing(self):
+        """Scrolled into view, a list can come up under the pointer: letting go of the button must not choose."""
+        self.resize(440)
+        self.scroll_down("Advanced")
+        _, popup = self.open("_browser_opt")                        # where its fourth row comes up
+        x, y = popup._rows[3].winfo_rootx() + 5, popup._rows[3].winfo_rooty() + 5
+        self.press("Escape")
+        pump(self.app, timeout=0.05)
+        self.dlg.event_generate("<Motion>", warp=True, x=x - self.dlg.winfo_rootx(), y=y - self.dlg.winfo_rooty())
+        pump(self.app, timeout=0.05)
+        menu, popup = self.open("_browser_opt")
+        row = popup._rows[3]._label
+        row.event_generate("<ButtonRelease-1>", x=5, y=5, rootx=x, rooty=y)
+        pump(self.app, timeout=0.05)
+        self.assertEqual((self.popups(), menu.get()), ([popup], "Off"))
+        row.event_generate("<ButtonRelease-1>", x=25, y=5, rootx=x + 20, rooty=y)       # the pointer has moved since
+        pump(self.app, timeout=0.05)
+        self.assertEqual((self.popups(), menu.get()), ([], "chromium"))
+
+    def test_a_value_is_taken_with_the_keys_or_the_pointer(self):
+        def up_up_return(popup):
+            self.press("Up", "Up", "Return")
+
+        def click_the_last_row(popup):
+            for event in ("<Enter>", "<Button-1>", "<ButtonRelease-1>"):
+                popup._rows[-1]._label.event_generate(event, x=2, y=2)
+
+        def drag_from_the_last_row_to_the_second(popup):
+            last, second = popup._rows[-1]._label, popup._rows[1]
+            last.event_generate("<Button-1>", x=2, y=2)
+            for event in ("<B1-Motion>", "<ButtonRelease-1>"):          # all of them go to the row that was pressed
+                last.event_generate(event, x=2, y=second.winfo_rooty() - last.winfo_rooty() + 5)
+        for take, value in ((up_up_return, "1"), (click_the_last_row, "5"),
+                            (drag_from_the_last_row_to_the_second, "2")):
+            with self.subTest(take.__name__):
+                menu, popup = self.open("_retry_opt")
+                take(popup)
+                pump(self.app, timeout=0.05)
+                self.assertEqual((menu.get(), str(Config.MAX_RETRIES)), (value, value))
+                self.assertEqual(self.popups(), [])
+        _, popup = self.open("_lang_opt", "General")                    # the command builds the page anew
+        self.press("Down", "Return")
+        self.assertEqual((Config.LANGUAGE, self.dlg._lang_opt.get(), self.popups()), ("zh_TW", "繁體中文", []))
+
+    def test_a_row_let_go_of_beside_the_list_is_not_taken(self):
+        _, popup = self.open("_retry_opt")
+        for event, x in (("<Button-1>", 2), ("<ButtonRelease-1>", -50)):
+            popup._rows[0]._label.event_generate(event, x=x, y=2)
+        self.assertEqual((self.popups(), Config.MAX_RETRIES), ([popup], 3))
+
+    def test_a_click_beside_it_closes_it_and_nothing_else(self):
+        """Closed as soon as the button went down, the release went to what was under the pointer: the other page."""
+        self.open("_retry_opt")
+        button = self.dlg._nav_buttons["About"]
+        button._on_enter()                                              # the pointer is there
+        for event in ("<Button-1>", "<ButtonRelease-1>"):
+            button._canvas.event_generate(event, x=3, y=3)
+            pump(self.app, timeout=0.05)
+        self.assertEqual((self.popups(), self.dlg._active_tab, Config.MAX_RETRIES), ([], "Advanced", 3))
+
+    def test_it_closes_with_the_focus_its_page_and_its_window(self):
+        self.open("_retry_opt")
+        self.app.focus_force()
+        self.assertTrue(pump(self.app, lambda: not self.popups()))
+        self.open("_retry_opt")
+        self.dlg._show_tab("About")
+        self.assertEqual(self.popups(), [])
+        self.open("_retry_opt")
+        errors = []
+        with mock.patch.object(gui.App, "report_callback_exception", lambda app, *error: errors.append(error)):
+            self.dlg._on_close()
+            pump(self.app, timeout=0.05)
+        self.assertEqual((errors, self.app.grab_current()), ([], None))
+
+    def test_its_corners_show_what_is_behind_them(self):
+        # A small one over the lower right corner of the queue box: only its first corner is still in there.
+        popup, box = gui.Popup(self.app), self.app._listbox
+        gui.ctk.CTkLabel(popup, text="", width=11, height=11).pack()
+        popup.show(box.winfo_width() - 5, box.winfo_height() - 5, box)
+        self.assertEqual([popup.winfo_width() % 2, popup.winfo_height() % 2], [0, 0])   # see Popup.needed_size()
+        self.assertEqual(popup.cget("background_corner_colors"), [gui.Theme.BOX_BG] + [gui.Theme.BG] * 3)
+
+
+@unittest.skipUnless(HAS_DISPLAY, "no display available")
+class TestTheGeneralPage(OpenSettings):
+    """Settings → General has no explanations: the buttons of the interface styles say their names under the pointer."""
+
+    def test_its_labels(self):
+        for language, labels in (
+                ("繁體中文", ["一般", "儲存", "儲存位置", "✓ 已自動儲存", "介面", "介面語言", "介面風格"]),
+                ("English", ["General", "Storage", "Save Location", "✓ Auto-saved", "Interface", "Language",
+                             "Appearance"])):
+            with self.subTest(language):
+                self.dlg._on_language_change(language)
+                self.assertEqual(self.labels(self.dlg._content_container), labels)
+                self.dlg._apply_dir(tempfile.mkdtemp(dir=self.base))            # nor does it say more after a change
+                self.assertEqual(self.labels(self.dlg._content_container), labels)
+
+    def test_the_storage_buttons_are_one_size_and_their_text_is_level_with_the_title(self):
+        def line(part):                                 # where the letters stand
+            ascent = gui.font_info(part, "metrics", "-ascent")
+            return part.winfo_rooty() + part.winfo_pixels(part.cget("borderwidth")) + ascent
+        for language in ("繁體中文", "English"):
+            with self.subTest(language):
+                self.dlg._on_language_change(language)
+                pump(self.app, timeout=0.05)
+                title, = [w for w in self.walk(self.dlg._content_container) if isinstance(w, gui.ctk.CTkLabel)
+                          and w.cget("text") == gui.t("label_download_dir")]
+                buttons = [w for w in self.walk(self.dlg._content_container) if isinstance(w, gui.ctk.CTkButton)]
+                self.assertEqual([b.cget("text") for b in buttons],
+                                 [gui.t("btn_browse"), gui.t("btn_open"), gui.t("btn_default")])
+                self.assertEqual({(b.winfo_width(), b.winfo_height()) for b in buttons}, {(72, 30)})
+                self.assertEqual({line(b._text_label) for b in buttons}, {line(title._label)})
+
+    def test_the_titles_of_the_interface_settings_are_level_with_their_controls(self):
+        def line(part, row):                            # where the letters stand, from the top of their row
+            ascent = gui.font_info(part, "metrics", "-ascent")
+            return part.winfo_rooty() - row.winfo_rooty() + part.winfo_pixels(part.cget("borderwidth")) + ascent
+        for language in ("繁體中文", "English"):
+            with self.subTest(language):
+                self.dlg._on_language_change(language)
+                pump(self.app, timeout=0.05)
+                labels = [w for w in self.walk(self.dlg._content_container) if isinstance(w, gui.ctk.CTkLabel)]
+                (of_language,), (of_style,) = ([w for w in labels if w.cget("text") == gui.t(key)]
+                                               for key in ("label_language", "label_style"))
+                language_row, style_row = of_language.master.master, of_style.master.master
+                value = line(self.dlg._lang_opt._text_label, language_row)
+                self.assertEqual((line(of_language._label, language_row), line(of_style._label, style_row)),
+                                 (value, value))        # the icons of the styles: their title moves alike
+                self.assertEqual(language_row.winfo_height(), style_row.winfo_height())
+
+    def labels(self, widget):
+        own = [widget.cget("text")] if isinstance(widget, gui.ctk.CTkLabel) else []
+        return own + [text for child in widget.winfo_children() for text in self.labels(child)]
+
+    def test_the_names_of_the_styles_come_up_under_the_pointer(self):
+        for language, names in (("繁體中文", ("系統預設", "淺色", "深色")), ("English", ("System Default", "Light", "Dark"))):
+            self.dlg._on_language_change(language)
+            pump(self.app, timeout=0.05)
+            switch = self.dlg._style_switch
+            for style, name in zip(Config.SUPPORTED_STYLES, names):
+                with self.subTest(name):
+                    field, icon = switch._fields[style]
+                    icon.event_generate("<Enter>")
+                    self.assertTrue(pump(self.app, lambda style=style: switch._tip_style == style))
+                    tip, = self.popups()                                # the one before it is gone
+                    self.assertEqual(self.labels(tip), [name])
+                    self.assert_round_and_inside_the_window(tip)
+                    self.assertLessEqual(tip.winfo_rooty() + tip.winfo_height(), switch.winfo_rooty())
+                    icon.event_generate("<Leave>")                      # to the field around the icon: it stays
+                    field._canvas.event_generate("<Enter>")
+                    pump(self.app, timeout=0.05)
+                    self.assertEqual(self.popups(), [tip])
+            field._canvas.event_generate("<Leave>")
+            self.assertTrue(pump(self.app, lambda: not self.popups()))
+
+    def test_no_name_is_left_over_or_comes_late(self):
+        for shown in (True, False):                                     # before and after the name came up
+            with self.subTest(shown=shown):
+                self.dlg._show_tab("General")
+                switch = self.dlg._style_switch
+                switch._fields["dark"][1].event_generate("<Enter>")
+                if shown:
+                    self.assertTrue(pump(self.app, self.popups))
+                self.dlg._show_tab("About")
+                pump(self.app, timeout=switch._TIP_DELAY / 1000 + 0.1)
+                self.assertEqual(self.popups(), [])
+                self.assertNotIn(switch, switch.master.children.values())       # tkinter has let go of it
+
+
+@unittest.skipUnless(HAS_DISPLAY, "no display available")
+class TestTheAdvancedAndAboutPages(OpenSettings):
+    """Settings → Advanced and About: explanations beside menus, values beside titles."""
+    NOTES = ("desc_max_retries", "desc_container_format", "desc_other_sites_browser")
+
+    def rows(self):
+        return [w for w in self.walk(self.dlg._content_container) if hasattr(w, "title_label")]
+
+    def test_the_values_of_about_are_on_the_line_of_their_titles(self):
+        def line(part):                                 # where the letters stand
+            ascent = gui.font_info(part, "metrics", "-ascent")
+            return part.winfo_rooty() + part.winfo_pixels(part.cget("borderwidth")) + ascent
+        for language in ("繁體中文", "English"):
+            with self.subTest(language):
+                self.dlg._on_language_change(language)
+                self.dlg._show_tab("About")
+                pump(self.app, timeout=0.05)
+                self.assertEqual(len(self.rows()), 4)
+                for row in self.rows():
+                    value, = row.grid_slaves(row=0, column=1)
+                    self.assertEqual(line(value._label), line(row.title_label._label))
+
+    def test_no_explanation_is_cut_off_in_a_narrow_window(self):
+        """One that did not fit beside its menu ran under it."""
+        self.dlg._show_tab("Advanced")
+        for language in ("繁體中文", "English"):
+            self.dlg._on_language_change(language)
+            for width in (820, 720, 820):                       # and on one line again
+                with self.subTest(language, width=width):
+                    self.dlg.geometry(f"{width}x680")
+                    self.assertTrue(pump(self.app, lambda width=width: self.dlg.winfo_width() == width))
+                    pump(self.app, timeout=0.2)
+                    notes = [row.title_label.master.winfo_children()[1] for row in self.rows()]
+                    for row, note, key in zip(self.rows(), notes, self.NOTES, strict=True):
+                        control, = row.grid_slaves(row=0, column=1)
+                        self.assertLessEqual(note._label.winfo_reqwidth(), note.winfo_width())          # whole
+                        self.assertLessEqual(note.winfo_rootx() + note.winfo_width(), control.winfo_rootx())
+                        self.assertEqual("".join(note.cget("text").split()), "".join(gui.t(key).split()))
+                    if width == 720 or language == "繁體中文":   # the longest: on two lines only where it must be
+                        self.assertEqual("\n" in notes[-1].cget("text"), width == 720)
+
+    def test_where_an_explanation_breaks(self):
+        label = gui.tk.Label(self.dlg, font=(gui.Theme.family, -11))
+        for language in ("繁體中文", "English"):
+            self.dlg._on_language_change(language)
+            for key in self.NOTES:
+                for width in range(120, 460, 5):
+                    with self.subTest(key, language=language, width=width):
+                        lines = gui.break_lines(gui.t(key), label, width).split("\n")
+                        for line in lines:
+                            self.assertLessEqual(gui.font_info(label, "measure", line), width, line)
+                            self.assertNotIn(line[0], "，。、；：？！）」』】》", lines)
+                            self.assertNotIn(line[-1], "（「『【《", lines)
+                        self.assertNotEqual(lines[0], "X")          # Tk's own wrapping left it alone there
+                        if language == "English":                   # no word is taken apart
+                            self.assertEqual(" ".join(lines).split(), gui.t(key).split())
+
+
 class TestSettingsGuiComprehensive(unittest.TestCase):
     """Exhaustive GUI validation: tab navigation, language, directory inputs, and dialogs."""
 
@@ -250,10 +657,37 @@ class TestSettingsGuiComprehensive(unittest.TestCase):
                 # Verify active button styling
                 for btn_key, btn in dlg._nav_buttons.items():
                     if btn_key == t_name:
-                        self.assertEqual(btn.cget("fg_color"), gui.Theme.BOX_BG)
+                        self.assertEqual(btn.cget("fg_color"), gui.Theme.HOVER)
                     else:
                         self.assertEqual(btn.cget("fg_color"), "transparent")
         dlg.destroy()
+
+    def test_a_click_on_the_tab_on_display_leaves_it_as_it_is(self):
+        """The page was taken down and built anew on each click: for a quarter of a second it was seen half built, and
+        the buttons blinked."""
+        self.app = app = gui.App()
+        pump(app, lambda: app._start_btn.cget("state") == "normal", 10)
+        app._on_settings()
+        dlg = app._settings_window
+        for key in ("General", "Advanced", "About", "General"):
+            dlg._nav_buttons[key].invoke()
+            pump(app, timeout=0.05)
+            page = dlg._content_container
+            built = page.winfo_children()
+            self.assertEqual(dlg._page_area.winfo_children(), [page])           # the page before it is gone
+            dlg._nav_buttons[key].invoke()
+            pump(app, timeout=0.05)
+            self.assertIs(dlg._content_container, page)
+            self.assertEqual(page.winfo_children(), built)
+        # A folder typed into it is applied by that click, as before, and another language does build the page anew.
+        typed = os.path.join(self.base, "typed")
+        dlg._dir_entry.delete(0, "end")
+        dlg._dir_entry.insert(0, typed)
+        dlg._nav_buttons["General"].invoke()
+        self.assertEqual((Config.DOWNLOAD_DIR, dlg._content_container), (typed, page))
+        dlg._on_language_change("繁體中文")
+        self.assertEqual(dlg._content_container.winfo_children()[0].cget("text"), "一般")
+        self.assertEqual(dlg._page_area.winfo_children(), [dlg._content_container])
 
     def test_directory_operations_repeated(self):
         """Test directory manual entry, Enter/FocusOut, Reset, and pending commit on close."""

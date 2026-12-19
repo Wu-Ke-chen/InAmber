@@ -8,8 +8,8 @@ them as MP4 (or MKV) files. It was made for X (Twitter) posts, and it also downl
 ![The InAmber main window with three URLs in the download queue](docs/images/main-window.png)
 
 The main window, top to bottom: the **Download Queue** (here with three example URLs) with its **Clear List** and
-**Settings** buttons, the **Download** button with a bar beside it, and the **Execution Log** with its **Expand** and
-**Clear** buttons. Every control is explained under [Using the window](#using-the-window).
+**Settings** buttons, and below it the execution log, one line high, with the **Download** button beside it. Every
+control is explained under [Using the window](#using-the-window).
 
 ---
 
@@ -19,7 +19,7 @@ The main window, top to bottom: the **Download Queue** (here with three example 
 |---|---|
 | **📦 Nothing to Install** | The project brings its own Python and Tk: download it and run it. No root access, no package manager. |
 | **🌐 X and Every Other yt-dlp Site** | X posts get special care (the login is found in your browser, tracking suffixes are ignored); a URL of any other site goes to yt-dlp as it is, with a browser login if you choose one. |
-| **🖥️ Modern GUI** | Dark-themed desktop app — paste URLs, manage your queue, and watch real-time logs without touching a terminal. |
+| **🖥️ Modern GUI** | Desktop app with a light and a dark look — paste URLs, manage your queue, and watch real-time logs without touching a terminal. |
 | **🔄 Crash-proof Resume** | Unfinished tasks are atomically persisted to `.processing.list`. Even after a crash or power loss, they are put back into the queue on the next launch (press Download to continue). |
 | **📋 Double Buffer Queue** | A batch reads its queue from `.processing.list` while `download_queue.txt` is released immediately, so a URL that a script appends to `download_queue.txt` during a batch is kept for the next round. `download_queue.txt` is the GUI's own saved list, though: while the window is open, edit the list in the window, not the file (see the FAQ). |
 | **🔁 Smart Retry & Error Isolation** | Each URL is tried up to 3 times in total (the first try plus 2 retries, 5 s apart; change it under Settings → Advanced → Max Attempts). Errors that retrying cannot fix are not retried. If the network is down (3 URLs in a row fail that way), the batch stops and those URLs stay in the list instead of ending up in `failed_urls.txt`. On failure, the URL is appended to `failed_urls.txt` without blocking the remaining downloads. |
@@ -119,7 +119,8 @@ in `startup_error.log`.
    is downloaded once; for X posts, tracking suffixes (`?s=20`, `/video/1`, ...) do not make it a different URL.
 2. Click **Download**. While it runs the same button reads **Stop**: it ends the current download and puts every
    unfinished URL back into the list.
-3. Watch progress in the real-time log panel (expandable to a separate window).
+3. Watch the log beside the button: while a video downloads, it shows the title and a progress bar. Double-click it to
+   see the whole log in a window of its own.
 
 ### Step 4: View results
 
@@ -143,17 +144,23 @@ Main window:
 - Right-click the queue box for **Paste URL** and **Clear List**; the **Clear List** button empties the box too.
 - **Settings** opens the Settings window (below).
 - **Download** and **Stop** are the same button (Step 3). While yt-dlp is checked for updates at startup it reads
-  **Checking for Updates...** and cannot be pressed. The bar beside the button moves while a download runs.
-- **Execution Log** shows what the program is doing. **Expand** opens it in a window of its own; **Clear** empties
-  the panel (`download.log` keeps everything).
+  **Checking for Updates...** and cannot be pressed.
+- The execution log beside the button shows the latest message; the mouse wheel goes back to earlier ones. While a
+  video downloads, its title, a progress bar and the percentage take the place of the message (the megabytes so far
+  instead of the percentage where the size is not known, as for a live stream). **Double-click** it to open the whole
+  log in a window of its own (`download.log` keeps everything).
 - While a download runs, the queue box, **Clear List** and **Settings** are locked. Closing the window then asks for
   confirmation, and if you confirm, the unfinished URLs come back on the next start.
 
 Settings window (changes take effect at once and are saved to `settings.json`):
 
 - **General → Language**: English or 繁體中文. The interface and the execution log switch immediately.
-- **General → Save Location**: see [Choosing another download folder](#choosing-another-download-folder). **Open** opens
-  the folder in your file manager (`xdg-open`); **Default** goes back to the project folder.
+- **General → Appearance**: the screen is the default, light or dark as your desktop asks for (dark if it has no
+  preference); the sun is always light, the moon always dark. Rest the pointer on one to see its name.
+- **General → Save Location**: see [Choosing another download folder](#choosing-another-download-folder). **Browse**
+  shows the folder chooser of your desktop (through the XDG desktop portal; without one, `zenity` or `kdialog`, and a
+  plain built-in chooser where there is none of these). **Open** opens the folder in your file manager (`xdg-open`);
+  **Default** goes back to the project folder.
 - **Advanced → Max Attempts**: 1, 2, 3 (default) or 5 tries per URL, the first try included (1 = no retry).
 - **Advanced → Container Format**: `mp4` (default) or `mkv` for new downloads; the FAQ explains what happens to videos
   you already have.
@@ -164,15 +171,15 @@ Settings window (changes take effect at once and are saved to `settings.json`):
 - A Settings window that is still open when a download starts refuses changes to **Save Location**, **Max Attempts**,
   **Container Format** and **Browser for Other Sites** with a notice; **Language** can still be changed.
 
-![Settings window, General tab: Save Location and Language](docs/images/settings-general.png)
+![Settings window, General tab: Save Location, Language and Appearance](docs/images/settings-general.png)
 
-The **General** tab: **Save Location** with its path box and the **Browse**, **Open** and **Default** buttons, and
-**Language** as a drop-down list. The sidebar on the left lists **General**, **Advanced** and **About**.
+The **General** tab: **Save Location** with its path box and the **Browse**, **Open** and **Default** buttons; under
+**Interface**, **Language** as a drop-down list and **Appearance** as three icon buttons. The sidebar on the left lists
+**General**, **Advanced** and **About**.
 
-![Settings window, Advanced tab: Max Attempts and Container Format](docs/images/settings-advanced.png)
+![Settings window, Advanced tab: Max Attempts, Container Format and Browser for Other Sites](docs/images/settings-advanced.png)
 
-The **Advanced** tab: **Max Attempts** and **Container Format**, each a drop-down list. (The screenshot predates the
-third one below them, **Browser for Other Sites**.)
+The **Advanced** tab: **Max Attempts**, **Container Format** and **Browser for Other Sites**, each a drop-down list.
 
 ### Choosing another download folder
 
@@ -226,7 +233,7 @@ variables in it are expanded like in a shell; a folder picked with Browse is tak
 
 ## FAQ
 
-**Q: "Another instance is already running"?**
+**Q: "InAmber is already running"?**
 
 Check for leftover processes of the program (`pgrep -af inamber`). A stale `downloader.lock` file alone does not
 block startup.
@@ -346,6 +353,8 @@ is downloaded again in both directions, and both files stay.
 ```
 InAmber/
 ├── inamber/            # The program (python3 -m inamber); each module is described under Architecture
+│   ├── __init__.py
+│   ├── __main__.py
 │   ├── config.py
 │   ├── sites.py
 │   ├── file_utils.py
@@ -354,6 +363,7 @@ InAmber/
 │   ├── dependencies.py
 │   ├── downloader.py
 │   ├── translations.py
+│   ├── chooser.py
 │   └── gui.py
 ├── start.sh            # Linux launch script (installs nothing)
 ├── bundled-runtime/    # The bundled Python and Tk, one archive per CPU (see bundled-runtime/README.md)
@@ -363,7 +373,6 @@ InAmber/
 ├── tests/              # Offline test suite (backend + GUI), see "Testing"
 ├── docs/               # The screenshots shown in this README (docs/images/)
 ├── LICENSE             # GNU General Public License, version 3
-├── .worktreeinclude    # Git-ignored files to copy into a new git worktree
 ├── cookies.txt         # Optional: X login cookies (only needed if no browser is logged in)
 ├── download_queue.txt  # URLs to download
 ├── yt-dlp              # yt-dlp binary (auto-downloaded on first run)
@@ -376,7 +385,7 @@ Auto-generated at runtime:
 
 ```
 ├── .runtime/           # The unpacked runtime (written by the launch script on the first start)
-├── settings.json       # Persistent user settings (download_dir, max_retries, merge_format, language, other_sites_browser)
+├── settings.json       # Persistent user settings (download_dir, max_retries, merge_format, language, style, other_sites_browser)
 ├── .processing.list    # Active download queue (internal)
 ├── downloader.lock     # Empty file of the single-instance lock (stays; only a running program holds the lock)
 ├── download.log        # Full execution log (with tracebacks)
@@ -399,15 +408,16 @@ the bundle's CA list and Tcl/Tk paths that `bin/python` exports for itself (`sys
 
 | Module | Responsibility |
 |---|---|
+| `chooser.py` | The folder chooser of **Browse**, a program of its own that asks the desktop portal over D-Bus, else zenity or kdialog. Imports nothing of the package. |
 | `file_utils.py` | `atomic_write_text()` (temp file + fsync + replace), `remove_stale_temp_files()` (deletes what a killed write left behind), `folder_problem()` (why a folder cannot be the download folder: unusable name, or nothing can be created in it). No dependency on the rest of the package. |
-| `config.py` | `Config`: paths, retries, timeouts, language, yt-dlp format/output template, tool URLs, `settings.json` persistence. |
+| `config.py` | `Config`: paths, retries, timeouts, language, look, yt-dlp format/output template, tool URLs, `settings.json` persistence. |
 | `sites.py` | `Site` (URL prefixes, cookie domains, login cookie, non-retryable errors, yt-dlp format), `X`, `GENERIC` (every other site), `find_site()`, `extract_urls()`, `normalize_url()`. |
-| `system.py` | `ProcessManager` (tracks/kills child process groups), `LockManager` (flock single instance), `QueueManager` (`.processing.list` resume), `atomic_write_lines()`, `rename_old_data_files()` (renames the data files of earlier versions), `setup_logger()` (renames the log of earlier versions). |
+| `system.py` | `ProcessManager` (tracks/kills child process groups), `LockManager` (flock single instance), `QueueManager` (`.processing.list` resume), `atomic_write_lines()`, `rename_old_data_files()` (renames the data files of earlier versions), `setup_logger()` (renames the log of earlier versions), `desktop_prefers_light()`. |
 | `cookies.py` | `BrowserCookieManager`: finds the browser profile logged into a site (or a valid cookies file) and picks one cookie source for the whole batch; for a site without a login cookie of its own, the browser chosen in Settings. |
 | `dependencies.py` | `EnvManager`: detects `yt-dlp` / `ffmpeg` (and Deno, for a batch with another site than X), auto-downloads if missing, updates yt-dlp; where the system cannot start them (Alpine, NixOS), runs them through the bundled dynamic loader. |
-| `downloader.py` | `DownloaderCore` (yt-dlp call, retries) and `DownloadThread` (queue → dependencies → cookies → download loop). |
+| `downloader.py` | `DownloaderCore` (yt-dlp call, its progress, retries) and `DownloadThread` (queue → dependencies → cookies → download loop). |
 | `translations.py` | `TRANSLATIONS` (UI), `LOG_TRANSLATIONS` / `LOG_ARG_TRANSLATIONS` (one table per language), `t()`, `format_log_entry()`. |
-| `gui.py` | CustomTkinter GUI: `App`, `SettingsDialog`, `CustomMessageBox` (dialogs share `_Dialog`), `GUILogHandler`, `Theme` (colors/fonts). |
+| `gui.py` | CustomTkinter GUI: `App`, `SettingsDialog`, `CustomMessageBox` (dialogs share `_Dialog`), `GUILogHandler`, `DownloadLine` (the progress over the log), `OptionMenu` (with its list, `OptionList`), `StyleSwitch`, `Popup` (the rounded box of the option lists, of the style names and of the right-click menu), `Theme` (fonts, and each color for the light and the dark look). |
 
 ### How to extend
 
