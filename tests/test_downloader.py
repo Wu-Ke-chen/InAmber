@@ -1,4 +1,5 @@
 """downloader.py: one URL with its retries (DownloaderCore) and a whole batch (DownloadThread)."""
+
 import itertools
 import json
 import os
@@ -16,9 +17,24 @@ from typing import ClassVar
 from unittest import mock
 
 from common import (
-    BY_HOST, Base, BrowserCookieManager, Config, DownloadThread, DownloaderCore, EnvManager, PROJECT, ProcessManager,
-    REAL_YTDLP, ShutdownRequested, atomic_write_lines, cookies_path, read_lines, sites, write_fake_ytdlp,
+    BY_HOST,
+    PROJECT,
+    REAL_YTDLP,
+    Base,
+    BrowserCookieManager,
+    Config,
+    DownloaderCore,
+    DownloadThread,
+    EnvManager,
+    ProcessManager,
+    ShutdownRequested,
+    atomic_write_lines,
+    cookies_path,
+    read_lines,
+    sites,
+    write_fake_ytdlp,
 )
+
 from inamber import downloader
 from inamber.system import CancelRequested
 
@@ -29,7 +45,7 @@ class FakeToolsBase(Base):
         self.install_fake_tools()
         Config.RETRY_DELAY = 0
         mgr = BrowserCookieManager(self.log, sites.X)
-        mgr._cookie_args = []                      # guest: never touch the (sandboxed) browsers
+        mgr._cookie_args = []  # guest: never touch the (sandboxed) browsers
         self.core = DownloaderCore(self.log, {sites.X.name: mgr})
 
 
@@ -128,6 +144,7 @@ class TestDownloadThread(Base):
         def on_finish(pending):
             self.done.append(pending)
             ev.set()
+
         t = DownloadThread(urls, on_finish)
         t.start()
         t.join(timeout)
@@ -157,6 +174,7 @@ class TestDownloadThread(Base):
             with open(Config.LIST_FILE, "a") as f:
                 f.write("https://x.com/new/status/77\n")
             return orig(core, url)
+
         DownloaderCore.run = run_and_append
         try:
             self.assertTrue(self.run_thread(urls))
@@ -182,7 +200,7 @@ class TestDownloadThread(Base):
 
         def flaky_write(path, lines, mode=None):
             if path == Config.LIST_FILE and lines == [] and not state["failed"]:
-                state["failed"] = True              # only the reset at batch start fails
+                state["failed"] = True  # only the reset at batch start fails
                 raise PermissionError("simulated")
             return real_write(path, lines, mode)
 
@@ -205,9 +223,9 @@ class TestDownloadThread(Base):
         urls = ["https://x.com/a/status/1", "https://x.com/slow/status/2", "https://x.com/c/status/3"]
         threading.Timer(1.5, ProcessManager.kill_all).start()
         finished = self.run_thread(urls, timeout=20)
-        self.assertFalse(finished)                     # on_finish not called during shutdown
+        self.assertFalse(finished)  # on_finish not called during shutdown
         self.assertEqual(read_lines(Config.PROCESSING_FILE), urls[1:])
-        self.assertFalse(os.path.exists(Config.FAILED_FILE))   # interrupted URL is not "failed"
+        self.assertFalse(os.path.exists(Config.FAILED_FILE))  # interrupted URL is not "failed"
         # exactly two yt-dlp invocations: no process spawned after kill_all
         self.assertEqual(len(self.calls()), 2)
 
@@ -233,19 +251,43 @@ class TestOutputTemplateLength(Base):
     """CJK / emoji display names used to overflow the 255-byte file name limit ("File name too long")."""
 
     def filename(self, uploader, text, template=None):
-        info = {"id": "2098189997572870571", "title": f"{uploader} - {text}", "uploader": uploader,
-                "ext": "mp4", "url": "http://127.0.0.1:9/x.mp4", "protocol": "http", "_type": "video"}
+        info = {
+            "id": "2098189997572870571",
+            "title": f"{uploader} - {text}",
+            "uploader": uploader,
+            "ext": "mp4",
+            "url": "http://127.0.0.1:9/x.mp4",
+            "protocol": "http",
+            "_type": "video",
+        }
         path = os.path.join(self.base, "info.json")
         with open(path, "w", encoding="utf-8") as f:
             json.dump(info, f, ensure_ascii=False)
-        r = subprocess.run([REAL_YTDLP, "--ignore-config", "--load-info-json", path, "--print", "filename",
-                            "-o", template or Config.OUTPUT_TEMPLATE],
-                           capture_output=True, text=True, timeout=60, check=False)
+        r = subprocess.run(
+            [
+                REAL_YTDLP,
+                "--ignore-config",
+                "--load-info-json",
+                path,
+                "--print",
+                "filename",
+                "-o",
+                template or Config.OUTPUT_TEMPLATE,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout.strip()
 
     def test_multibyte_names_stay_under_the_limit(self):
-        for uploader, text in (("あ" * 50, "今日の絵です。" * 12), ("😀" * 50, "😀" * 80), ("株式会社" * 12, "中" * 80)):
+        for uploader, text in (
+            ("あ" * 50, "今日の絵です。" * 12),
+            ("😀" * 50, "😀" * 80),
+            ("株式会社" * 12, "中" * 80),
+        ):
             name = self.filename(uploader, text)
             # leave room for yt-dlp's own suffixes (.f1234, .part, .temp, ...)
             self.assertLess(len(name.encode()), 255 - 30, name)
@@ -262,7 +304,8 @@ class TestAFailedDownloadLogsWhatWentWrongNotItsProgress(Base):
     """yt-dlp writes its progress as updates separated by \\r, and the log turned each update into a line: one failed
     attempt of a 40 MiB download logged 329 lines, 311 of them progress (measured with the real yt-dlp). From about
     85 MiB on, yt-dlp's error was pushed out of the log panel, which keeps the last 900 to 1000 lines."""
-    TOTAL, FAIL_AT = 4 << 20, 3 << 20        # the connection drops after the third MiB; asked for the rest: 500
+
+    TOTAL, FAIL_AT = 4 << 20, 3 << 20  # the connection drops after the third MiB; asked for the rest: 500
 
     def serve(self) -> str:
         total, fail_at = self.TOTAL, self.FAIL_AT
@@ -285,7 +328,7 @@ class TestAFailedDownloadLogsWhatWentWrongNotItsProgress(Base):
                 if m:
                     self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
                 self.end_headers()
-                self.close_connection = end >= fail_at          # less than promised: yt-dlp must not wait for the rest
+                self.close_connection = end >= fail_at  # less than promised: yt-dlp must not wait for the rest
                 try:
                     self.wfile.write(b"\0" * (min(end + 1, fail_at) - start))
                 except OSError:
@@ -293,6 +336,7 @@ class TestAFailedDownloadLogsWhatWentWrongNotItsProgress(Base):
 
             def log_message(self, *args):
                 pass
+
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
@@ -304,8 +348,15 @@ class TestAFailedDownloadLogsWhatWentWrongNotItsProgress(Base):
         shutil.copy(REAL_YTDLP, Config.YT_DLP_EXE)
         Config.MAX_RETRIES = 1
         prefix = self.serve()
-        local = sites.Site(name="Loopback", url_prefixes=(prefix,), cookie_domains=("127.0.0.1",), login_cookie="sid",
-                           required_cookies=("sid",), probe_url=prefix, cookies_name="cookies_127.0.0.1.txt")
+        local = sites.Site(
+            name="Loopback",
+            url_prefixes=(prefix,),
+            cookie_domains=("127.0.0.1",),
+            login_cookie="sid",
+            required_cookies=("sid",),
+            probe_url=prefix,
+            cookies_name="cookies_127.0.0.1.txt",
+        )
         mgr = BrowserCookieManager(self.log, local)
         mgr._cookie_args = []
         core = DownloaderCore(self.log, {local.name: mgr})
@@ -320,6 +371,7 @@ class TestAFailedDownloadLogsWhatWentWrongNotItsProgress(Base):
 
 class TestProgressOfADownload(BatchBase):
     """yt-dlp reports its progress on stdout while it runs; on_progress gets it, the log does not."""
+
     MARK = downloader._PROGRESS_MARK
 
     def setUp(self):
@@ -331,7 +383,7 @@ class TestProgressOfADownload(BatchBase):
         return self.MARK + json.dumps([done, total, files, size_of_both, size, vcodec, title])
 
     def parse(self, *args, **kwargs):
-        return downloader.Progress.parse(self.report(*args, **kwargs)[len(self.MARK):])
+        return downloader.Progress.parse(self.report(*args, **kwargs)[len(self.MARK) :])
 
     def test_it_arrives_while_yt_dlp_runs(self):
         # The fake yt-dlp goes on only when its first report has arrived: read at its end, that would never happen.
@@ -346,10 +398,11 @@ class TestProgressOfADownload(BatchBase):
             self.seen.append(progress)
             with open(go_on, "w"):
                 pass
+
         self.core._on_progress = on_progress
         Config.MAX_RETRIES = 1
         self.assertTrue(self.core.run("https://x.com/u/status/1"))
-        self.assertEqual(self.seen, [("A title", 50, 200), ("A title", 200, 200), None])      # None: it has ended
+        self.assertEqual(self.seen, [("A title", 50, 200), ("A title", 200, 200), None])  # None: it has ended
 
     def test_a_failure_logs_everything_but_the_progress(self):
         Config.MAX_RETRIES = 2
@@ -365,7 +418,7 @@ class TestProgressOfADownload(BatchBase):
         self.assertIn("Destination: clip.mp4", text)
         self.assertIn("HTTP Error 500", text)
         self.assertNotIn(self.MARK.strip(), text)
-        self.assertEqual(self.seen, [("A title", 1, 4), ("A title", 2, 4), None] * 2)         # two attempts
+        self.assertEqual(self.seen, [("A title", 1, 4), ("A title", 2, 4), None] * 2)  # two attempts
 
     def test_a_report_that_cannot_be_read_does_not_fail_the_download(self):
         write_fake_ytdlp(f"""\
@@ -377,16 +430,33 @@ class TestProgressOfADownload(BatchBase):
 
     # Lines that begin like a report and are none: JSON of another shape, values of other types, numbers no size can be.
     # yt-dlp updates itself at every start, and a later version may print other things than this one.
-    ODD = ("5", "null", "true", '"text"', "{}", "NA", "[1, 2]", "[1, 2, 3, 4, 5, 6, 7]", '[1, 2, 1, 0, 0, "", 7]',
-           '[1, 2, 1, 0, 0, "", null]', '[1, 2, 2, "x", 50, "none", "t"]', '["1", 2, 1, 0, 0, "", "t"]',
-           '[1, null, 1, 0, 0, "", "t"]', '[1.5, 2, 1, 0, 0, "", "t"]', '[true, 2, 1, 0, 0, "", "t"]',
-           '[-1, 2, 1, 0, 0, "", "t"]', '[NaN, 2, 1, 0, 0, "", "t"]', '[1e999, 2, 1, 0, 0, "", "t"]',
-           f'[1, {10 ** 30}, 1, 0, 0, "", "t"]', '[1, 2, 1, 0, 0, "", "t"] x')
+    ODD = (
+        "5",
+        "null",
+        "true",
+        '"text"',
+        "{}",
+        "NA",
+        "[1, 2]",
+        "[1, 2, 3, 4, 5, 6, 7]",
+        '[1, 2, 1, 0, 0, "", 7]',
+        '[1, 2, 1, 0, 0, "", null]',
+        '[1, 2, 2, "x", 50, "none", "t"]',
+        '["1", 2, 1, 0, 0, "", "t"]',
+        '[1, null, 1, 0, 0, "", "t"]',
+        '[1.5, 2, 1, 0, 0, "", "t"]',
+        '[true, 2, 1, 0, 0, "", "t"]',
+        '[-1, 2, 1, 0, 0, "", "t"]',
+        '[NaN, 2, 1, 0, 0, "", "t"]',
+        '[1e999, 2, 1, 0, 0, "", "t"]',
+        f'[1, {10**30}, 1, 0, 0, "", "t"]',
+        '[1, 2, 1, 0, 0, "", "t"] x',
+    )
 
     def test_only_the_exact_shape_is_a_report(self):
         for odd in self.ODD:
             self.assertIsNone(downloader.Progress.parse(odd), odd)
-        self.assertEqual(self.parse(3, 4, title="t"), ("t", 3, 4))                  # the one that is
+        self.assertEqual(self.parse(3, 4, title="t"), ("t", 3, 4))  # the one that is
 
     def test_a_line_that_is_none_neither_stops_the_reading_nor_fails_the_download(self):
         # One such line made the reader fail and stop: the pipe was closed, yt-dlp ended on it with the next line it
@@ -401,7 +471,7 @@ class TestProgressOfADownload(BatchBase):
                     for i in $(seq 4000); do echo "[download] filler line $i, padded padded padded padded"; done""")
                 self.seen.clear()
                 self.assertTrue(self.core.run("https://video.example/v/1"))
-                self.assertEqual(self.seen, [None])                                 # no report, and it has ended
+                self.assertEqual(self.seen, [None])  # no report, and it has ended
 
     def test_a_missing_yt_dlp_ends_it_too(self):
         os.remove(Config.YT_DLP_EXE)
@@ -411,8 +481,10 @@ class TestProgressOfADownload(BatchBase):
     def test_video_and_audio_in_two_files_count_as_one_download(self):
         both = {"title": "T", "files": 2}
         steps = ((0, 700, "avc1"), (350, 700, "avc1"), (700, 700, "avc1"), (0, 300, "none"), (300, 300, "none"))
-        known = [self.parse(done, total, vcodec=vcodec, size_of_both=1000, size=total, **both)
-                 for done, total, vcodec in steps]
+        known = [
+            self.parse(done, total, vcodec=vcodec, size_of_both=1000, size=total, **both)
+            for done, total, vcodec in steps
+        ]
         self.assertEqual(known, [("T", done, 1000) for done in (0, 350, 700, 700, 1000)])
         # A site does not always tell the sizes: the audio counts as a tenth of both then.
         unknown = [self.parse(done, total, vcodec=vcodec, **both) for done, total, vcodec in steps]
@@ -423,7 +495,7 @@ class TestProgressOfADownload(BatchBase):
 
     def test_a_title_is_one_line_that_tk_can_show(self):
         self.assertEqual(self.parse(1, 2, title="two\nlines\t \u2028 end ").title, "two lines end")
-        self.assertEqual(self.parse(1, 2, title="cut \ud83d").title, "cut ?")                 # half of an emoji
+        self.assertEqual(self.parse(1, 2, title="cut \ud83d").title, "cut ?")  # half of an emoji
 
     def test_a_batch_says_which_url_it_is_at(self):
         write_fake_ytdlp(f"""\
@@ -440,6 +512,7 @@ class TestProgressOfADownload(BatchBase):
 @unittest.skipUnless(os.path.exists(REAL_YTDLP), "real yt-dlp not present")
 class TestProgressOfTheRealYtdlp(Base):
     """The fields _PROGRESS_TEMPLATE asks yt-dlp for are its own: they must still mean what Progress.parse() expects."""
+
     SIZES: ClassVar[dict[str, int]] = {"/video.mp4": 3_000_000, "/audio.m4a": 400_000}
 
     def setUp(self):
@@ -457,14 +530,15 @@ class TestProgressOfTheRealYtdlp(Base):
                 self.send_header("Content-Length", str(sizes[self.path]))
                 self.end_headers()
                 try:
-                    for _ in range(0, sizes[self.path], 50_000):    # about 3 MB/s: the video takes a second
+                    for _ in range(0, sizes[self.path], 50_000):  # about 3 MB/s: the video takes a second
                         self.wfile.write(b"\0" * 50_000)
                         time.sleep(0.016)
                 except OSError:
-                    pass                                            # yt-dlp looks at the start of a file first
+                    pass  # yt-dlp looks at the start of a file first
 
             def log_message(self, *args):
                 pass
+
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
@@ -499,14 +573,31 @@ class TestProgressOfTheRealYtdlp(Base):
     def download_two_files(self, sizes) -> list:
         """What is reported while both are downloaded. They are not merged: the ffmpeg of the tests is a fake one."""
         info = os.path.join(self.base, "info.json")
-        formats = [{"format_id": name[1:6], "url": self.root + name, "ext": name[-3:], "protocol": "http",
-                    "vcodec": "none" if "audio" in name else "avc1", "acodec": "mp4a" if "audio" in name else "none",
-                    **sizes(size)} for name, size in self.SIZES.items()]
+        formats = [
+            {
+                "format_id": name[1:6],
+                "url": self.root + name,
+                "ext": name[-3:],
+                "protocol": "http",
+                "vcodec": "none" if "audio" in name else "avc1",
+                "acodec": "mp4a" if "audio" in name else "none",
+                **sizes(size),
+            }
+            for name, size in self.SIZES.items()
+        ]
         with open(info, "w", encoding="utf-8") as f:
-            json.dump({"id": "AbC123", "title": "標題 🎉", "extractor": "youtube", "extractor_key": "Youtube",
-                       "formats": formats}, f)
+            json.dump(
+                {
+                    "id": "AbC123",
+                    "title": "標題 🎉",
+                    "extractor": "youtube",
+                    "extractor_key": "Youtube",
+                    "formats": formats,
+                },
+                f,
+            )
         cmd = DownloaderCore(self.log)._base_cmd("https://www.youtube.com/watch?v=AbC123", [], sites.GENERIC)
-        cmd = cmd[:cmd.index("--")] + ["--load-info-json", info]
+        cmd = cmd[: cmd.index("--")] + ["--load-info-json", info]
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
         self.assertEqual(len(os.listdir(Config.DOWNLOAD_DIR)), 2, r.stdout + r.stderr)
         reports = filter(None, map(downloader._PROGRESS_LINE.match, r.stdout.splitlines()))
@@ -525,10 +616,11 @@ class TestVideosOfOtherSitesWithTheSameFileName(Base):
         shutil.copy(REAL_YTDLP, Config.YT_DLP_EXE)
         Config.MAX_RETRIES = 1
         Config.DOWNLOAD_DIR = os.path.join(self.base, "downloads")
-        self.core = DownloaderCore(self.log)                    # another site: a guest, no browser is looked at
+        self.core = DownloaderCore(self.log)  # another site: a guest, no browser is looked at
 
     def serve(self, files: dict) -> str:
         """A local site: *files* maps a path to (content type, body)."""
+
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self, head=False):
                 found = files.get(self.path)
@@ -547,6 +639,7 @@ class TestVideosOfOtherSitesWithTheSameFileName(Base):
 
             def log_message(self, *args):
                 pass
+
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
@@ -567,7 +660,7 @@ class TestVideosOfOtherSitesWithTheSameFileName(Base):
         self.assertTrue(self.core.run(root + "/monday/video.mp4"))
         self.assertTrue(self.core.run(root + "/friday/video.mp4"))
         self.assertEqual(self.downloaded(), sorted([monday, friday]))
-        self.assertTrue(self.core.run(root + "/monday/video.mp4"))          # the same URL again: already there
+        self.assertTrue(self.core.run(root + "/monday/video.mp4"))  # the same URL again: already there
         self.assertEqual(self.downloaded(), sorted([monday, friday]))
 
     def test_two_pages_with_one_file_name_are_both_kept(self):
@@ -587,11 +680,18 @@ class TestVideosOfOtherSitesWithTheSameFileName(Base):
         # Their ids are "<name>-1" and "<name>-2": cut short to keep the file name under the limit, they must still
         # differ. Uncut, such a name was too long for the file system.
         name = "p" * 200
-        page = (f'<html><head><title>{name}</title></head><body><video src="/first.mp4"></video>'
-                '<video src="/second.mp4"></video></body></html>').encode()
+        page = (
+            f'<html><head><title>{name}</title></head><body><video src="/first.mp4"></video>'
+            '<video src="/second.mp4"></video></body></html>'
+        ).encode()
         first, second = b"first " * 500, b"second " * 500
-        root = self.serve({f"/{name}.html": ("text/html", page), "/first.mp4": ("video/mp4", first),
-                           "/second.mp4": ("video/mp4", second)})
+        root = self.serve(
+            {
+                f"/{name}.html": ("text/html", page),
+                "/first.mp4": ("video/mp4", first),
+                "/second.mp4": ("video/mp4", second),
+            }
+        )
         self.assertTrue(self.core.run(f"{root}/{name}.html"))
         self.assertEqual(self.downloaded(), sorted([first, second]))
 
@@ -599,12 +699,22 @@ class TestVideosOfOtherSitesWithTheSameFileName(Base):
         # Sites yt-dlp has an extractor for give every video an id of its own: their names stay as they are.
         info = os.path.join(self.base, "info.json")
         with open(info, "w", encoding="utf-8") as f:
-            json.dump({"id": "AbC123", "title": "Some title", "uploader": "Someone", "ext": "mp4",
-                       "extractor": "youtube", "extractor_key": "Youtube", "url": "http://127.0.0.1:9/x.mp4",
-                       "protocol": "http"}, f)
+            json.dump(
+                {
+                    "id": "AbC123",
+                    "title": "Some title",
+                    "uploader": "Someone",
+                    "ext": "mp4",
+                    "extractor": "youtube",
+                    "extractor_key": "Youtube",
+                    "url": "http://127.0.0.1:9/x.mp4",
+                    "protocol": "http",
+                },
+                f,
+            )
         url = "https://www.youtube.com/watch?v=AbC123"
         cmd = self.core._base_cmd(url, [], sites.GENERIC)
-        cmd = cmd[:cmd.index("--")] + ["--load-info-json", info, "--simulate", "--print", "filename"]
+        cmd = cmd[: cmd.index("--")] + ["--load-info-json", info, "--simulate", "--print", "filename"]
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(os.path.basename(r.stdout.strip()), "Someone_Some title_AbC123.mp4")
@@ -658,13 +768,18 @@ class TestOtherSites(FakeToolsBase):
 class TestErrorsOfOtherSitesThatRetryingCannotFix(FakeToolsBase):
     """yt-dlp's answers that no retry changes, in the words it uses for every site: they were tried MAX_RETRIES times,
     a wait in between, and a guest was not told that the video needs a login."""
-    LOGIN = ("ERROR: [instagram] AbC123: This content is only available for registered users. Use --cookies, "
-             "--cookies-from-browser, --username and --password, --netrc-cmd, or --netrc (instagram) to provide account "
-             "credentials. See  https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp  for how to "
-             "manually pass cookies")
+
+    LOGIN = (
+        "ERROR: [instagram] AbC123: This content is only available for registered users. Use --cookies, "
+        "--cookies-from-browser, --username and --password, --netrc-cmd, or --netrc (instagram) to provide account "
+        "credentials. See  https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp  for how to "
+        "manually pass cookies"
+    )
     DRM = "ERROR: [vimeo] 123456: This video is DRM protected"
-    GEO = ("ERROR: [bilibili] BV1xx411c7mD: The uploader has not made this video available in your country. You might "
-           "want to use a VPN or a proxy server (with --proxy) to workaround.")
+    GEO = (
+        "ERROR: [bilibili] BV1xx411c7mD: The uploader has not made this video available in your country. You might "
+        "want to use a VPN or a proxy server (with --proxy) to workaround."
+    )
 
     def fail_with(self, message: str):
         write_fake_ytdlp(f"""\
@@ -728,8 +843,11 @@ class TestTheNotLoggedInHintIsForGuestsOnly(FakeToolsBase):
 
 class TestErrorsThatRetryingCannotFix(FakeToolsBase):
     """These were retried (with a wait in between) up to MAX_RETRIES times."""
-    MESSAGES = ("unable to open for writing: [Errno 36] File name too long: 'x'",
-                "unable to write data: [Errno 28] No space left on device")
+
+    MESSAGES = (
+        "unable to open for writing: [Errno 36] File name too long: 'x'",
+        "unable to write data: [Errno 28] No space left on device",
+    )
 
     def test_are_not_retried(self):
         for message in self.MESSAGES:
@@ -745,28 +863,31 @@ class TestErrorsThatRetryingCannotFix(FakeToolsBase):
 
 class TestUndecodableOutput(FakeToolsBase):
     """A stray non-UTF-8 byte in yt-dlp's output used to raise UnicodeDecodeError and abort the whole batch."""
+
     BAD_OUTPUT = """\
         echo "$@" >> "$(dirname "$0")/calls.log"
         printf 'ERROR: bad \\377\\376 bytes\\n' >&2
         exit 1"""
 
     def test_process_manager_replaces_bad_bytes(self):
-        r = ProcessManager.run(["sh", "-c", "printf 'bad \\377\\376 bytes' >&2; exit 1"],
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        r = ProcessManager.run(
+            ["sh", "-c", "printf 'bad \\377\\376 bytes' >&2; exit 1"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
         self.assertEqual(r.returncode, 1)
         self.assertIn("bad", r.stderr)
 
     def test_batch_keeps_going(self):
         write_fake_ytdlp(self.BAD_OUTPUT)
         done = threading.Event()
-        thread = DownloadThread(["https://x.com/a/status/1", "https://x.com/b/status/2"],
-                                lambda pending: done.set())
+        thread = DownloadThread(["https://x.com/a/status/1", "https://x.com/b/status/2"], lambda pending: done.set())
         thread.start()
         thread.join(30)
         self.assertTrue(done.is_set())
-        self.assertEqual(len(self.calls()), 2 * Config.MAX_RETRIES)      # both URLs were really attempted
-        self.assertEqual(read_lines(Config.FAILED_FILE),
-                         ["https://x.com/a/status/1", "https://x.com/b/status/2"])
+        self.assertEqual(len(self.calls()), 2 * Config.MAX_RETRIES)  # both URLs were really attempted
+        self.assertEqual(read_lines(Config.FAILED_FILE), ["https://x.com/a/status/1", "https://x.com/b/status/2"])
 
 
 class TestMaxAttemptsMeaning(FakeToolsBase):
@@ -791,7 +912,7 @@ class TestMaxAttemptsMeaning(FakeToolsBase):
     def test_the_setting_is_the_total_number_of_tries(self):
         for setting in (1, 2, 3, 5):
             with self.subTest(setting=setting):
-                ok, tries = self.attempts_for(setting, fails_before_success=999)     # never succeeds
+                ok, tries = self.attempts_for(setting, fails_before_success=999)  # never succeeds
                 self.assertEqual((ok, tries), (False, setting))
 
     def test_one_means_no_retry_two_means_one_retry(self):
@@ -802,6 +923,7 @@ class TestMaxAttemptsMeaning(FakeToolsBase):
 
     def test_the_texts_say_what_the_number_means_in_both_languages(self):
         from inamber import translations
+
         for lang, label_word, first_try_word in (("en", "Attempts", "first try"), ("zh_TW", "嘗試", "含第一次")):
             self.assertIn(label_word, translations.TRANSLATIONS[lang]["label_max_retries"], lang)
             self.assertIn(first_try_word, translations.TRANSLATIONS[lang]["desc_max_retries"], lang)
@@ -821,8 +943,9 @@ class TestFailedListHasNoDuplicates(FakeToolsBase):
             thread.start()
             thread.join(20)
             self.assertTrue(done.is_set())
-        self.assertEqual(read_lines(Config.FAILED_FILE),
-                         ["https://x.com/earlier/status/1", "https://x.com/gone/status/9"])
+        self.assertEqual(
+            read_lines(Config.FAILED_FILE), ["https://x.com/earlier/status/1", "https://x.com/gone/status/9"]
+        )
 
 
 class TestOtherFilesAreNeverDeleted(FakeToolsBase):
@@ -854,10 +977,10 @@ class TestListFileIsNotRewrittenNeedlessly(FakeToolsBase):
         self.assertTrue(done.is_set())
 
     def test_unchanged_list_file_is_left_alone(self):
-        open(Config.LIST_FILE, "w").close()                  # nothing stale, nothing appended
+        open(Config.LIST_FILE, "w").close()  # nothing stale, nothing appended
         inode = os.stat(Config.LIST_FILE).st_ino
         self.run_batch(["https://x.com/a/status/1?ok"])
-        self.assertEqual(os.stat(Config.LIST_FILE).st_ino, inode)      # never replaced
+        self.assertEqual(os.stat(Config.LIST_FILE).st_ino, inode)  # never replaced
 
     def test_urls_appended_during_the_batch_are_kept_without_a_rewrite(self):
         open(Config.LIST_FILE, "w").close()
@@ -865,7 +988,7 @@ class TestListFileIsNotRewrittenNeedlessly(FakeToolsBase):
         orig_run = DownloaderCore.run
 
         def run_and_append(core, url):
-            with open(Config.LIST_FILE, "a") as f:             # another program appends mid-download
+            with open(Config.LIST_FILE, "a") as f:  # another program appends mid-download
                 f.write("https://x.com/new/status/7\n")
             return orig_run(core, url)
 
@@ -900,8 +1023,10 @@ class TestErrorsAreJudgedByWhatYtDlpReportsOnStderr(FakeToolsBase):
     def test_what_yt_dlp_reports_on_stderr_still_counts(self):
         self.fail_with_title("Sunset timelapse", "ERROR: [twitter] 1: No video could be found in this tweet")
         self.assertFalse(self.core.run("https://x.com/u/status/1"))
-        self.assertEqual(len(self.calls()), 1)                                  # unrecoverable: not retried
-        self.fail_with_title("Sunset timelapse", "ERROR: <urlopen error [Errno -3] Temporary failure in name resolution>")
+        self.assertEqual(len(self.calls()), 1)  # unrecoverable: not retried
+        self.fail_with_title(
+            "Sunset timelapse", "ERROR: <urlopen error [Errno -3] Temporary failure in name resolution>"
+        )
         self.assertFalse(self.core.run("https://x.com/u/status/2"))
         self.assertTrue(self.core.network_failure)
 
@@ -916,7 +1041,7 @@ class TestNetworkFlagBelongsToTheLastUrl(FakeToolsBase):
             exit 1""")
         self.assertFalse(self.core.run("https://x.com/u/status/1"))
         self.assertTrue(self.core.network_failure)
-        self.assertFalse(self.core.run("https://x.com/someone"))              # a profile: not even tried
+        self.assertFalse(self.core.run("https://x.com/someone"))  # a profile: not even tried
         self.assertFalse(self.core.network_failure)
 
 
@@ -927,7 +1052,7 @@ class TestFailedListIsWrittenLikeEveryOtherFile(FakeToolsBase):
 
     def test_a_list_without_a_final_newline_gets_the_next_url_on_its_own_line(self):
         with open(Config.FAILED_FILE, "w") as f:
-            f.write("https://x.com/old/status/1")                          # no newline at the end
+            f.write("https://x.com/old/status/1")  # no newline at the end
         done = threading.Event()
         thread = DownloadThread(["https://x.com/gone/status/9"], lambda pending: done.set())
         thread.start()
@@ -949,9 +1074,10 @@ class TestFailedListIsWrittenLikeEveryOtherFile(FakeToolsBase):
             file_utils.os.replace = lambda *args: os.kill(os.getpid(), signal.SIGKILL)
             DownloadThread([], lambda pending: None)._record_failure("https://x.com/gone/status/9")
         """)
-        run = subprocess.run([sys.executable, "-I", "-B", "-c", child],
-                             capture_output=True, text=True, timeout=60, check=False)
-        self.assertEqual(run.returncode, -signal.SIGKILL, run.stderr)     # the premise: it died right before the rename
+        run = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", child], capture_output=True, text=True, timeout=60, check=False
+        )
+        self.assertEqual(run.returncode, -signal.SIGKILL, run.stderr)  # the premise: it died right before the rename
         self.assertEqual(read_lines(Config.FAILED_FILE), ["https://x.com/old/status/1"])
 
 
@@ -969,7 +1095,7 @@ class TestYtDlpIgnoresConfigFiles(FakeToolsBase):
         EnvManager(self.log).update_yt_dlp()
         BrowserCookieManager(self.log, sites.X)._test_browser_cookies("firefox")
         calls = self.calls()
-        self.assertEqual(len(calls), 3, calls)        # download, update, cookie probe
+        self.assertEqual(len(calls), 3, calls)  # download, update, cookie probe
         self.assertEqual([c for c in calls if "--ignore-config" not in c.split()], [])
 
 
@@ -1026,11 +1152,12 @@ class TestDenoIsForOtherSitesOnly(BatchBase):
 class TestOneBadUrlDoesNotStopTheBatch(BatchBase):
     """An exception other than OSError / CalledProcessError (NUL byte -> ValueError) aborted the batch,
     and the offending URL was put back first, so every rerun stopped at the same place."""
-    POISON = "https://x.com/a\x00b/status/1"        # a NUL byte reaches subprocess, which raises ValueError
+
+    POISON = "https://x.com/a\x00b/status/1"  # a NUL byte reaches subprocess, which raises ValueError
 
     def test_rest_of_the_batch_is_downloaded_and_the_url_is_recorded(self):
         pending = self.run_batch(["https://x.com/ok/status/1", self.POISON, "https://x.com/ok/status/2"])
-        self.assertEqual(len(self.calls()), 2)                     # both good URLs were downloaded
+        self.assertEqual(len(self.calls()), 2)  # both good URLs were downloaded
         self.assertEqual(read_lines(Config.FAILED_FILE), [self.POISON])
         self.assertEqual(pending, [])
 
@@ -1039,11 +1166,13 @@ class TestFailedListUnwritable(BatchBase):
     """A failed URL used to vanish without a trace when failed_urls.txt could not be written."""
 
     def test_url_is_named_in_the_log(self):
-        os.mkdir(Config.FAILED_FILE)                              # reading it, like replacing it -> IsADirectoryError
+        os.mkdir(Config.FAILED_FILE)  # reading it, like replacing it -> IsADirectoryError
         with self.assertLogs("inamber", level="ERROR") as logs:
             self.run_batch(["https://x.com/gone/status/9"])
-        self.assertTrue(any("failed_urls.txt" in line and "https://x.com/gone/status/9" in line
-                            for line in logs.output), logs.output)
+        self.assertTrue(
+            any("failed_urls.txt" in line and "https://x.com/gone/status/9" in line for line in logs.output),
+            logs.output,
+        )
 
 
 class TestNetworkDown(BatchBase):
@@ -1056,22 +1185,28 @@ class TestNetworkDown(BatchBase):
     def test_batch_stops_and_keeps_every_url(self):
         urls = [f"https://x.com/dns{i}/status/{i}" for i in range(1, 7)]
         pending = self.run_batch(urls)
-        self.assertEqual(len(self.calls()), 3 * Config.MAX_RETRIES)   # stopped after the 3rd URL
-        self.assertEqual(pending, urls)                               # nothing lost, original order
+        self.assertEqual(len(self.calls()), 3 * Config.MAX_RETRIES)  # stopped after the 3rd URL
+        self.assertEqual(pending, urls)  # nothing lost, original order
         self.assertFalse(os.path.exists(Config.FAILED_FILE))
 
     def test_a_success_resets_the_count(self):
-        urls = ["https://x.com/dns1/status/1", "https://x.com/dns2/status/2", "https://x.com/ok/status/3",
-                "https://x.com/dns4/status/4", "https://x.com/dns5/status/5", "https://x.com/ok/status/6"]
+        urls = [
+            "https://x.com/dns1/status/1",
+            "https://x.com/dns2/status/2",
+            "https://x.com/ok/status/3",
+            "https://x.com/dns4/status/4",
+            "https://x.com/dns5/status/5",
+            "https://x.com/ok/status/6",
+        ]
         pending = self.run_batch(urls)
-        self.assertEqual(len(self.calls()), 4 * Config.MAX_RETRIES + 2)   # every URL was tried
-        self.assertEqual(pending, [urls[0], urls[1], urls[3], urls[4]])   # only the offline ones come back
+        self.assertEqual(len(self.calls()), 4 * Config.MAX_RETRIES + 2)  # every URL was tried
+        self.assertEqual(pending, [urls[0], urls[1], urls[3], urls[4]])  # only the offline ones come back
         self.assertFalse(os.path.exists(Config.FAILED_FILE))
 
     def test_ordinary_failures_still_go_to_failed_list(self):
         urls = [f"https://x.com/gone/status/{i}" for i in range(1, 6)]
         pending = self.run_batch(urls)
-        self.assertEqual(read_lines(Config.FAILED_FILE), urls)            # not mistaken for a network problem
+        self.assertEqual(read_lines(Config.FAILED_FILE), urls)  # not mistaken for a network problem
         self.assertEqual(pending, [])
 
 
@@ -1088,7 +1223,7 @@ class TestCancel(BatchBase):
         pending, done = [], threading.Event()
         thread = DownloadThread(urls, lambda p: (pending.extend(p), done.set()))
         thread.start()
-        self.addCleanup(thread.join, 10)             # also when an assertion fails: no worker outlives its test
+        self.addCleanup(thread.join, 10)  # also when an assertion fails: no worker outlives its test
         return pending, done
 
     def wait_for_calls(self, n):
@@ -1100,19 +1235,19 @@ class TestCancel(BatchBase):
     def test_cancel_stops_the_running_download_and_returns_the_urls(self):
         urls = ["https://x.com/ok/status/1", "https://x.com/slow/status/2", "https://x.com/ok/status/3"]
         pending, done = self.start(urls)
-        self.wait_for_calls(2)                                        # the slow download is running
+        self.wait_for_calls(2)  # the slow download is running
         ProcessManager.cancel()
         self.assertTrue(done.wait(10), "cancel did not end the batch")
-        self.assertEqual(pending, urls[1:])                           # the interrupted URL is not 'failed'
+        self.assertEqual(pending, urls[1:])  # the interrupted URL is not 'failed'
         self.assertFalse(os.path.exists(Config.FAILED_FILE))
-        self.assertFalse(ProcessManager.is_shutting_down())           # the program itself keeps running
+        self.assertFalse(ProcessManager.is_shutting_down())  # the program itself keeps running
 
     def test_cancel_interrupts_the_wait_between_retries(self):
         Config.RETRY_DELAY = 60
         write_fake_ytdlp(BY_HOST.replace("*slow*) sleep 30 ;;", "*slow*) echo 'ERROR: HTTP Error 500' >&2; exit 1 ;;"))
         pending, done = self.start(["https://x.com/slow/status/1"])
         self.wait_for_calls(1)
-        time.sleep(0.3)                                               # now inside the 60 s wait
+        time.sleep(0.3)  # now inside the 60 s wait
         ProcessManager.cancel()
         self.assertTrue(done.wait(5), "cancel did not interrupt the retry wait")
         self.assertEqual(pending, ["https://x.com/slow/status/1"])

@@ -1,0 +1,13 @@
+[project]
+name = "inamber"
+version = "1.0"
+requires-python = ">=3.10"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "ruff>=0.17.8",
+]
+
+[tool.ruff]
+line-length = 120        # the width the code is written in; the rules are the defaults of Ruff

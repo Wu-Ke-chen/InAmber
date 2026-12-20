@@ -1,4 +1,5 @@
 """Localization (i18n) tables and helpers for GUI labels and execution logs."""
+
 from .config import Config
 
 LANGUAGE_OPTIONS: dict[str, str] = {
@@ -224,9 +225,7 @@ LOG_TRANSLATIONS_ZH: dict[str, str] = {
     "Stopped %d leftover yt-dlp process group(s) from an earlier run.": "已結束上次執行遺留的 %d 組 yt-dlp 行程。",
     "Unexpected fatal error in background thread.": "背景執行緒發生未預期的嚴重錯誤。",
     "Unexpected error while downloading %s": "下載 %s 時發生未預期的錯誤",
-    "Cannot record the failed URL in failed_urls.txt (%s): %s": (
-        "無法把失敗的網址記入 failed_urls.txt（%s）：%s"
-    ),
+    "Cannot record the failed URL in failed_urls.txt (%s): %s": ("無法把失敗的網址記入 failed_urls.txt（%s）：%s"),
     "The network seems to be down (%d failure(s) in a row); stopping. %d URL(s) stay in the list.": (
         "網路似乎已中斷（連續 %d 次失敗），已停止；%d 個網址保留在清單中。"
     ),
@@ -285,7 +284,7 @@ LOG_ARG_TRANSLATIONS_ZH: dict[str, str] = {
 
 # Log messages are written in English (the source language). To add a language, give it an entry here
 # (plus TRANSLATIONS, LANGUAGE_OPTIONS and Config.SUPPORTED_LANGUAGES); tests/test_translations.py checks the coverage.
-LOG_TRANSLATIONS: dict[str, dict[str, str]] = {"zh_TW": LOG_TRANSLATIONS_ZH}        # message template -> text
+LOG_TRANSLATIONS: dict[str, dict[str, str]] = {"zh_TW": LOG_TRANSLATIONS_ZH}  # message template -> text
 LOG_ARG_TRANSLATIONS: dict[str, dict[str, str]] = {"zh_TW": LOG_ARG_TRANSLATIONS_ZH}  # string argument -> text
 
 
@@ -324,12 +323,12 @@ def format_log_entry(msg, args, exc_text: str | None) -> str:
     else:
         fmt_args = args
 
-    text = template                         # like logging, a record without arguments is not %-formatted
+    text = template  # like logging, a record without arguments is not %-formatted
     if fmt_args:
         text = _percent_format(template, fmt_args)
-        if text is None:                    # the translation does not fit: the English message, arguments as logged
+        if text is None:  # the translation does not fit: the English message, arguments as logged
             text = _percent_format(raw_msg, args)
-        if text is None:                    # the call does not fit its own message
+        if text is None:  # the call does not fit its own message
             text = raw_msg
 
     if exc_text:

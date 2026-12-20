@@ -2,6 +2,7 @@
 "Browse" opens the folder chooser of the desktop: inamber/chooser.py asks the desktop portal, and without one zenity or
 kdialog; Settings runs it beside the window. The portal is played by this file, on a message bus of its own.
 """
+
 import contextlib
 import os
 import shlex
@@ -14,13 +15,23 @@ import threading
 import unittest
 from unittest import mock
 
-from common import Base, Config, PROJECT, SANDBOX, force_close_app, install_fake_tools, process_alive
+from common import (
+    PROJECT,
+    SANDBOX,
+    Base,
+    Config,
+    force_close_app,
+    install_fake_tools,
+    process_alive,
+)
+
 from inamber import chooser
 
 HAS_DISPLAY = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 if HAS_DISPLAY:
-    from inamber import gui
     from test_settings import pump
+
+    from inamber import gui
 
 SCRIPT = os.path.join(PROJECT, "inamber", "chooser.py")
 
@@ -33,14 +44,16 @@ class Helper(Base):
         self.calls_file = os.path.join(self.base, "calls")
         self.env = {**os.environ, "PATH": f"{self.base}:/usr/bin:/bin"}
         self.env.pop("DBUS_SESSION_BUS_ADDRESS", None)
-        self.fake("zenity", status=255)         # never the real ones of this machine
+        self.fake("zenity", status=255)  # never the real ones of this machine
         self.fake("kdialog", status=255)
 
     def fake(self, name: str, output: str = "", status: int = 0):
         path = os.path.join(self.base, name)
         with open(path, "w", encoding="utf-8") as f:
-            f.write(f"#!/bin/sh\nprintf '%s\\n' {name} \"$@\" >> {shlex.quote(self.calls_file)}\n"
-                    f"printf '%s\\n' {shlex.quote(output)}\nexit {status}\n")
+            f.write(
+                f"#!/bin/sh\nprintf '%s\\n' {name} \"$@\" >> {shlex.quote(self.calls_file)}\n"
+                f"printf '%s\\n' {shlex.quote(output)}\nexit {status}\n"
+            )
         os.chmod(path, 0o755)
 
     def programs_run(self) -> list[str]:
@@ -52,18 +65,25 @@ class Helper(Base):
 
     def run_helper(self, folder: str = "/tmp"):
         """Its exit status and output, for the chooser of *folder* with no window to tie it to."""
-        run = subprocess.run([sys.executable, "-I", "-B", SCRIPT, "Pick a folder", "Take", folder, "0"],
-                             env=self.env, capture_output=True, timeout=60, check=False)
+        run = subprocess.run(
+            [sys.executable, "-I", "-B", SCRIPT, "Pick a folder", "Take", folder, "0"],
+            env=self.env,
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
         self.assertEqual(run.stderr, b"")
         return run.returncode, run.stdout
 
 
 class TestWithoutAPortal(Helper):
     def test_zenity_is_asked_for_a_folder(self):
-        self.fake("zenity", "/home/a/影片 ")                 # the space at its end is part of the name
+        self.fake("zenity", "/home/a/影片 ")  # the space at its end is part of the name
         self.assertEqual(self.run_helper(self.base), (0, "/home/a/影片 ".encode()))
-        self.assertEqual(self.programs_run(), ["zenity", "--file-selection", "--directory", "--title=Pick a folder",
-                                               f"--filename={self.base}/"])
+        self.assertEqual(
+            self.programs_run(),
+            ["zenity", "--file-selection", "--directory", "--title=Pick a folder", f"--filename={self.base}/"],
+        )
 
     def test_nothing_chosen_in_it(self):
         self.fake("zenity", status=1)
@@ -75,8 +95,10 @@ class TestWithoutAPortal(Helper):
         self.fake("kdialog", "/home/a/videos")
         self.assertEqual(self.run_helper(self.base), (0, b"/home/a/videos"))
         calls = self.programs_run()
-        self.assertEqual(calls[calls.index("kdialog"):],
-                         ["kdialog", "--title", "Pick a folder", "--getexistingdirectory", self.base])
+        self.assertEqual(
+            calls[calls.index("kdialog") :],
+            ["kdialog", "--title", "Pick a folder", "--getexistingdirectory", self.base],
+        )
 
     def test_nothing_to_show(self):
         self.assertEqual(self.run_helper(), (2, b""))
@@ -89,8 +111,9 @@ class FakePortal(threading.Thread):
         super().__init__(daemon=True)
         self.version, self.status, self.uri, self.requests = version, status, uri, []
         self.bus = chooser.Bus(address)
-        self.bus.call("/org/freedesktop/DBus", chooser.BUS, "RequestName", "su", chooser.PORTAL, 0,
-                      destination=chooser.BUS)
+        self.bus.call(
+            "/org/freedesktop/DBus", chooser.BUS, "RequestName", "su", chooser.PORTAL, 0, destination=chooser.BUS
+        )
         self.start()
 
     def run(self):
@@ -101,9 +124,9 @@ class FakePortal(threading.Thread):
         while True:
             try:
                 message_type, serial, fields, values = self.bus.receive()
-            except OSError:                 # the bus is gone, or nobody asked for long: the test is over
+            except OSError:  # the bus is gone, or nobody asked for long: the test is over
                 return
-            if message_type != 1:           # not a call
+            if message_type != 1:  # not a call
                 continue
             caller = fields[7]
             back = [(5, ("u", serial)), (6, ("s", caller))]
@@ -113,8 +136,12 @@ class FakePortal(threading.Thread):
                 self.requests.append(values)
                 request = "/org/freedesktop/portal/desktop/request/test"
                 self.bus.send(2, back, "o", [request])
-                response = [(1, ("o", request)), (2, ("s", "org.freedesktop.portal.Request")), (3, ("s", "Response")),
-                            (6, ("s", caller))]
+                response = [
+                    (1, ("o", request)),
+                    (2, ("s", "org.freedesktop.portal.Request")),
+                    (3, ("s", "Response")),
+                    (6, ("s", caller)),
+                ]
                 results = [("choices", ("a(ss)", [["encoding", "utf8"]])), ("uris", ("as", [self.uri]))]
                 self.bus.send(4, response, "ua{sv}", [self.status, results])
 
@@ -126,22 +153,28 @@ class TestWithThePortal(Helper):
     def setUp(self):
         super().setUp()
         config = os.path.join(self.base, "bus.conf")
-        with open(config, "w", encoding="utf-8") as f:          # no service files: nothing of the machine is started
-            f.write(f"<busconfig><type>session</type><listen>unix:path={self.base}/bus</listen><auth>EXTERNAL</auth>"
-                    '<policy context="default"><allow send_destination="*" eavesdrop="true"/>'
-                    '<allow eavesdrop="true"/><allow own="*"/></policy></busconfig>')
-        daemon = subprocess.Popen(["dbus-daemon", f"--config-file={config}", "--nofork", "--print-address=1"],
-                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        with open(config, "w", encoding="utf-8") as f:  # no service files: nothing of the machine is started
+            f.write(
+                f"<busconfig><type>session</type><listen>unix:path={self.base}/bus</listen><auth>EXTERNAL</auth>"
+                '<policy context="default"><allow send_destination="*" eavesdrop="true"/>'
+                '<allow eavesdrop="true"/><allow own="*"/></policy></busconfig>'
+            )
+        daemon = subprocess.Popen(
+            ["dbus-daemon", f"--config-file={config}", "--nofork", "--print-address=1"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
         self.addCleanup(daemon.communicate)
         self.addCleanup(daemon.kill)
         self.env["DBUS_SESSION_BUS_ADDRESS"] = self.address = daemon.stdout.readline().strip()
         self.fake("zenity", "/from/zenity")
 
     def test_it_asks_the_portal_for_a_folder(self):
-        uri = "file:///home/a/%E5%BD%B1%E7%89%87%20100%2541%FF%20"      # spaces, "%41" and a byte that is not UTF-8
+        uri = "file:///home/a/%E5%BD%B1%E7%89%87%20100%2541%FF%20"  # spaces, "%41" and a byte that is not UTF-8
         portal = FakePortal(self.address, uri=uri)
         self.assertEqual(self.run_helper("/home/a/舊"), (0, "/home/a/影片 100%41".encode() + b"\xff "))
-        (parent, title, options), = portal.requests
+        ((parent, title, options),) = portal.requests
         self.assertEqual((parent, title), ("", "Pick a folder"))
         options = dict(options)
         self.assertEqual((options["directory"], options["modal"], options["accept_label"]), (1, 1, "Take"))
@@ -149,12 +182,12 @@ class TestWithThePortal(Helper):
         self.assertEqual(self.programs_run(), [])
 
     def test_nothing_chosen_in_it(self):
-        for status in (1, 2):                       # cancelled, closed in another way
+        for status in (1, 2):  # cancelled, closed in another way
             with self.subTest(status=status):
                 portal = FakePortal(self.address, status=status)
                 self.assertEqual(self.run_helper(), (1, b""))
                 self.assertEqual((len(portal.requests), self.programs_run()), (1, []))
-                portal.bus._socket.shutdown(2)      # the next one can have the name
+                portal.bus._socket.shutdown(2)  # the next one can have the name
                 portal.join(10)
 
     def test_a_place_that_is_not_a_folder_on_this_computer_is_not_taken(self):
@@ -225,8 +258,8 @@ class TestBrowseInTheSettingsWindow(Base):
     def test_the_folder_chosen_is_taken_and_the_window_waits_for_it(self):
         pid, _, *arguments = self.browse()
         self.assertEqual(arguments, ["Select Download Folder", "OK", self.base, str(self.dlg.winfo_id())])
-        self.assertIs(self.app.grab_current(), self.dlg._chooser_shield)         # no click gets through
-        self.dlg._on_browse()                                                   # nor does a second one start
+        self.assertIs(self.app.grab_current(), self.dlg._chooser_shield)  # no click gets through
+        self.dlg._on_browse()  # nor does a second one start
         self.assertEqual(str(self.dlg._chooser.pid), pid)
         self.answer(0, self.target)
         self.assertEqual((Config.DOWNLOAD_DIR, self.dlg._dir_entry.get()), (self.target, self.target))
@@ -258,7 +291,7 @@ class TestBrowseInTheSettingsWindow(Base):
             self.dlg._on_close()
             self.assertTrue(pump(self.app, lambda: not process_alive(int(pid)) and not process_alive(int(child))))
             self.assertIsNone(self.app.grab_current())
-            pump(self.app, timeout=0.3)                     # no poll of it is left to run
+            pump(self.app, timeout=0.3)  # no poll of it is left to run
             self.app._on_settings()
             self.dlg = self.app._settings_window
             pid, child, *_ = self.browse()

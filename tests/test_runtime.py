@@ -1,4 +1,5 @@
 """The bundled Python and Tk (bundled-runtime/linux-<arch>.tar.gz): the promise is "nothing from the host is needed"."""
+
 import glob
 import io
 import json
@@ -20,7 +21,7 @@ ALL_BUNDLES = sorted(glob.glob(os.path.join(PROJECT, "bundled-runtime", "linux-*
 # A copyright file says "see /usr/share/common-licenses/GPL-2" (libffi8: ".../{MPL-1.1,GPL-2,LGPL-2.1}") instead of
 # repeating a common license.
 COMMON_LICENSE = re.compile(r"/usr/share/common-licenses/(\{[A-Za-z0-9.,-]+\}|[A-Za-z0-9.-]*[A-Za-z0-9])")
-PADDING = "# padding " + "x" * 2048 + "\n"      # > 1 KiB, or EnvManager calls the file corrupted
+PADDING = "# padding " + "x" * 2048 + "\n"  # > 1 KiB, or EnvManager calls the file corrupted
 # exec() fails with ENOENT, exactly as for a generic Linux binary on a system without its dynamic loader.
 NO_LOADER_HERE = "#!/no/such/loader\necho version 1.2.3 of $0\n" + PADDING
 # NixOS keeps a stub at the usual place, which refuses to run anything with exit code 127.
@@ -40,8 +41,15 @@ class TestBundledRuntime(unittest.TestCase):
 
     def run_code(self, code: str, **env):
         """Runs *code* on the bundled Python and returns what it printed as JSON."""
-        result = subprocess.run([self.python, "-c", code], cwd=PROJECT, env={**os.environ, **env},
-                                capture_output=True, text=True, timeout=120, check=False)
+        result = subprocess.run(
+            [self.python, "-c", code],
+            cwd=PROJECT,
+            env={**os.environ, **env},
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
@@ -75,8 +83,9 @@ class TestBundledRuntime(unittest.TestCase):
 
     def test_https_works_without_the_certificates_of_the_host(self):
         # Debian's OpenSSL looks in /usr/lib/ssl, which most other distributions do not have.
-        count = self.run_code("import json, ssl\n"
-                              "print(json.dumps(ssl.create_default_context().cert_store_stats()['x509_ca']))\n")
+        count = self.run_code(
+            "import json, ssl\nprint(json.dumps(ssl.create_default_context().cert_store_stats()['x509_ca']))\n"
+        )
         self.assertGreater(count, 100)
 
     def test_programs_of_the_host_are_not_forced_onto_the_bundled_libraries(self):
@@ -109,22 +118,41 @@ class TestBundledLicenses(unittest.TestCase):
                     name = os.path.normpath(member.name)
                     if member.isfile() and (name == "PACKAGES.txt" or name.startswith("share/")):
                         texts[name] = tar.extractfile(member).read().decode("utf-8", "replace")
-                debian = {line.split("_")[0] for line in texts["PACKAGES.txt"].splitlines()
-                          if "_" in line and "==" not in line}       # pip's lines are name==version
-                self.assertIn("libc6", debian)                       # glibc: the LGPL is why the texts must be there
-                licensed = {name.split("/")[2] for name in texts
-                            if name.startswith("share/doc/") and name.endswith("/copyright") and texts[name].strip()}
+                debian = {
+                    line.split("_")[0]
+                    for line in texts["PACKAGES.txt"].splitlines()
+                    if "_" in line and "==" not in line
+                }  # pip's lines are name==version
+                self.assertIn("libc6", debian)  # glibc: the LGPL is why the texts must be there
+                licensed = {
+                    name.split("/")[2]
+                    for name in texts
+                    if name.startswith("share/doc/") and name.endswith("/copyright") and texts[name].strip()
+                }
                 self.assertEqual(sorted(debian - licensed), [], "packages without their copyright file")
                 self.assertEqual(sorted(licensed - debian), [], "copyright files of packages not in PACKAGES.txt")
                 copyrights = {name: text for name, text in texts.items() if name.startswith("share/doc/")}
                 # A pointer in a form the pattern does not know would leave its license text out unnoticed.
-                self.assertEqual([name for name, text in copyrights.items()
-                                  if text.count("common-licenses/") != len(COMMON_LICENSE.findall(text))], [],
-                                 "pointers to common licenses that the pattern misses")
-                referenced = {lic for text in copyrights.values() for found in COMMON_LICENSE.findall(text)
-                              for lic in found.strip("{}").split(",")}
-                self.assertEqual(sorted(t for t in referenced if f"share/common-licenses/{t}" not in texts), [],
-                                 "license texts the copyright files point to")
+                self.assertEqual(
+                    [
+                        name
+                        for name, text in copyrights.items()
+                        if text.count("common-licenses/") != len(COMMON_LICENSE.findall(text))
+                    ],
+                    [],
+                    "pointers to common licenses that the pattern misses",
+                )
+                referenced = {
+                    lic
+                    for text in copyrights.values()
+                    for found in COMMON_LICENSE.findall(text)
+                    for lic in found.strip("{}").split(",")
+                }
+                self.assertEqual(
+                    sorted(t for t in referenced if f"share/common-licenses/{t}" not in texts),
+                    [],
+                    "license texts the copyright files point to",
+                )
 
     def test_the_freetype_credit_is_in_the_documentation(self):
         # The FreeType License (share/doc/libfreetype6/copyright) asks the documentation of every binary distribution
@@ -137,12 +165,15 @@ class TestBundledLicenses(unittest.TestCase):
                 members = {os.path.normpath(m.name): m for m in tar}
                 member = members.get("share/doc/libfreetype6/copyright")
                 if member is None:
-                    continue                  # a bundle without FreeType owes no credit
+                    continue  # a bundle without FreeType owes no credit
                 text = tar.extractfile(member).read().decode("utf-8", "replace")
                 years = re.search(r"^Copyright:\s*\d{4}-(\d{4})", text, re.MULTILINE)
                 self.assertIsNotNone(years, "no copyright years in the copyright file of FreeType")
-                self.assertIn(f"Portions of this software are copyright © {years.group(1)} The FreeType Project "
-                              "(www.freetype.org). All rights reserved.", documentation)
+                self.assertIn(
+                    f"Portions of this software are copyright © {years.group(1)} The FreeType Project "
+                    "(www.freetype.org). All rights reserved.",
+                    documentation,
+                )
 
 
 class TestSystemsWithoutTheUsualGlibc(Base):
@@ -163,6 +194,7 @@ class TestSystemsWithoutTheUsualGlibc(Base):
 
     def serve(self, program: str):
         """Replaces the network: every download delivers *program*, as a plain file or as the ffmpeg archive."""
+
         def fetch(url, dest, checksums=None):
             self.fetched.append(url)
             if dest == Config.DENO_ARCHIVE:
@@ -178,13 +210,15 @@ class TestSystemsWithoutTheUsualGlibc(Base):
                 entry = tarfile.TarInfo("ffmpeg-master/bin/ffmpeg")
                 entry.size = len(data)
                 tar.addfile(entry, io.BytesIO(data))
+
         patcher = mock.patch.object(EnvManager, "_fetch", side_effect=fetch)
         patcher.start()
         self.addCleanup(patcher.stop)
 
     def version(self, path: str) -> str:
-        return subprocess.run([path, "--version"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              text=True, timeout=10, check=False).stdout.strip()
+        return subprocess.run(
+            [path, "--version"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=10, check=False
+        ).stdout.strip()
 
     def test_yt_dlp_runs_through_the_bundled_loader(self):
         self.serve(NO_LOADER_HERE)
@@ -250,8 +284,14 @@ class TestBuildScript(unittest.TestCase):
         tools = tempfile.mkdtemp(prefix="tools_", dir=SANDBOX)
         for tool in ("bash", "dirname"):
             os.symlink(shutil.which(tool), os.path.join(tools, tool))
-        result = subprocess.run(["bash", os.path.join(PROJECT, "tools", "build-runtime.sh"), "x86_64"],
-                                env={"PATH": tools}, capture_output=True, text=True, timeout=30, check=False)
+        result = subprocess.run(
+            ["bash", os.path.join(PROJECT, "tools", "build-runtime.sh"), "x86_64"],
+            env={"PATH": tools},
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
         self.assertEqual(result.returncode, 1)
         self.assertIn("podman", result.stderr)
         self.assertIn("docker", result.stderr)

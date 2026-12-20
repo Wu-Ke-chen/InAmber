@@ -18,12 +18,12 @@ class Config:
     # The program "Browse" runs for the folder chooser of the desktop; "": Tk's own chooser right away.
     CHOOSER_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chooser.py")
 
-    LIST_FILE       = os.path.join(BASE_PATH, "download_queue.txt")
-    FAILED_FILE     = os.path.join(BASE_PATH, "failed_urls.txt")
-    LOCK_FILE       = os.path.join(BASE_PATH, "downloader.lock")
-    LOG_FILE        = os.path.join(BASE_PATH, "download.log")
+    LIST_FILE = os.path.join(BASE_PATH, "download_queue.txt")
+    FAILED_FILE = os.path.join(BASE_PATH, "failed_urls.txt")
+    LOCK_FILE = os.path.join(BASE_PATH, "downloader.lock")
+    LOG_FILE = os.path.join(BASE_PATH, "download.log")
     PROCESSING_FILE = os.path.join(BASE_PATH, ".processing.list")
-    SETTINGS_FILE   = os.path.join(BASE_PATH, "settings.json")
+    SETTINGS_FILE = os.path.join(BASE_PATH, "settings.json")
 
     # Total tries per URL, the first one included (3 = first try + 2 retries; 1 = no retry). The Settings page
     # calls it "Max Attempts"; this name and the settings.json key "max_retries" predate that wording.
@@ -31,16 +31,16 @@ class Config:
     RETRY_DELAY = 5
 
     # Timeouts (seconds)
-    HTTP_TIMEOUT        = 60     # per socket operation when fetching yt-dlp / ffmpeg
-    COOKIE_TEST_TIMEOUT = 90     # yt-dlp cookie extraction probe (keyring prompts may block)
-    UPDATE_TIMEOUT      = 300    # yt-dlp self-update
-    TOOL_CHECK_TIMEOUT  = 60     # does a downloaded yt-dlp / ffmpeg start at all?
+    HTTP_TIMEOUT = 60  # per socket operation when fetching yt-dlp / ffmpeg
+    COOKIE_TEST_TIMEOUT = 90  # yt-dlp cookie extraction probe (keyring prompts may block)
+    UPDATE_TIMEOUT = 300  # yt-dlp self-update
+    TOOL_CHECK_TIMEOUT = 60  # does a downloaded yt-dlp / ffmpeg start at all?
 
     # Download parameters
     # yt-dlp's own default: the best video and the best audio, merged (or the best single file). A site that needs
     # another one names it in its Site.ytdlp_format, as X does (sites.py).
-    FORMAT               = "bv*+ba/b"
-    FORMAT_SORT          = "res,proto:https"    # highest resolution first (no cap), then prefer https
+    FORMAT = "bv*+ba/b"
+    FORMAT_SORT = "res,proto:https"  # highest resolution first (no cap), then prefer https
     CONCURRENT_FRAGMENTS = 4
     # %(id)s keeps file names unique: tweets with an identical (truncated) title and
     # multi-video tweets would otherwise overwrite existing files or be skipped as "already downloaded".
@@ -51,12 +51,12 @@ class Config:
     # variants were measured against the real yt-dlp: the ones that print NA also rename files that are already
     # downloaded (those would be fetched a second time), so it stays.
     OUTPUT_TEMPLATE = "%(uploader.:50).60B_%(title.:50).100B_%(id)s.%(ext)s"
-    MERGE_FORMAT    = "mp4"
+    MERGE_FORMAT = "mp4"
     SUPPORTED_FORMATS: tuple[str, ...] = ("mp4", "mkv")
-    LANGUAGE        = "en"
+    LANGUAGE = "en"
     SUPPORTED_LANGUAGES: tuple[str, ...] = ("en", "zh_TW")
     # How the window looks. "default" goes with the desktop (system.desktop_prefers_light) and is else the dark one.
-    STYLE           = "default"
+    STYLE = "default"
     SUPPORTED_STYLES: tuple[str, ...] = ("default", "light", "dark")
 
     # Errors that retrying cannot fix (site-specific ones live in Site.non_retryable)
@@ -66,7 +66,7 @@ class Config:
         "HTTP Error 404",
         "File name too long",
         "No space left on device",
-        "[Errno 13] Permission denied",       # the download folder cannot be written
+        "[Errno 13] Permission denied",  # the download folder cannot be written
         "[Errno 30] Read-only file system",
     )
 
@@ -87,15 +87,15 @@ class Config:
     # FFmpeg-Builds moved from github.com/BtbN to its own organisation in November 2026. The old address only redirects
     # until a repository of that name is made again, and the SHA-256 list would then come from that repository too.
     if _ARCH in ("x86_64", "amd64"):
-        YT_DLP_URL     = "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/yt-dlp_linux"
-        FFMPEG_URL     = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz"
+        YT_DLP_URL = "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/yt-dlp_linux"
+        FFMPEG_URL = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz"
     elif _ARCH in ("aarch64", "arm64"):
-        YT_DLP_URL     = "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/yt-dlp_linux_aarch64"
-        FFMPEG_URL     = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linuxarm64-gpl.tar.xz"
+        YT_DLP_URL = "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/yt-dlp_linux_aarch64"
+        FFMPEG_URL = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linuxarm64-gpl.tar.xz"
     else:
         # Architecture-independent zipapp (runs on any Linux with Python 3.10+)
-        YT_DLP_URL     = "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/yt-dlp"
-        FFMPEG_URL     = ""
+        YT_DLP_URL = "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/yt-dlp"
+        FFMPEG_URL = ""
 
     FFMPEG_ARCHIVE = os.path.join(BASE_PATH, "_ffmpeg_temp.tar.xz")
 
@@ -103,7 +103,7 @@ class Config:
     # Fetched for a batch with a URL of another site than X only, and optional: without it everything else works.
     # Deno's team joined Cloudflare in October 2026 and keeps the runtime up for about a year: when yt-dlp recommends
     # another one, these lines, EnvManager._download_deno() and --js-runtimes in DownloaderCore are what changes.
-    DENO_EXE     = os.path.join(BASE_PATH, "deno")
+    DENO_EXE = os.path.join(BASE_PATH, "deno")
     DENO_ARCHIVE = os.path.join(BASE_PATH, "_deno_temp.zip")
     if _ARCH in ("x86_64", "amd64"):
         DENO_URL = "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-unknown-linux-gnu.zip"
@@ -127,7 +127,7 @@ class Config:
     @classmethod
     def load_settings(cls):
         """Loads persistent user settings (such as custom DOWNLOAD_DIR)."""
-        remove_stale_temp_files(cls.SETTINGS_FILE)       # what a save that was killed mid-write left behind
+        remove_stale_temp_files(cls.SETTINGS_FILE)  # what a save that was killed mid-write left behind
         if not os.path.isfile(cls.SETTINGS_FILE):
             return
         try:
@@ -138,13 +138,13 @@ class Config:
             if isinstance(data, dict):
                 cls.MISSING_DOWNLOAD_DIR = None
                 d = data.get("download_dir")
-                if d == "":                         # the project folder, wherever it is now (see save_settings)
+                if d == "":  # the project folder, wherever it is now (see save_settings)
                     cls.DOWNLOAD_DIR = cls.BASE_PATH
                 elif d and isinstance(d, str) and d.replace("\x00", "").strip():
                     exp = cls.resolve_path(d)
                     if os.path.isdir(exp):
                         cls.DOWNLOAD_DIR = exp
-                    elif not os.path.exists(exp):    # absent (unmounted?), not merely invalid
+                    elif not os.path.exists(exp):  # absent (unmounted?), not merely invalid
                         cls.MISSING_DOWNLOAD_DIR = exp
                 retries = data.get("max_retries")
                 if isinstance(retries, int) and not isinstance(retries, bool) and 1 <= retries <= 10:
@@ -183,5 +183,5 @@ class Config:
         try:
             atomic_write_text(cls.SETTINGS_FILE, json.dumps(data, indent=2, ensure_ascii=False), mode=0o600)
             return True
-        except (OSError, ValueError):       # ValueError: a path that is not valid UTF-8
+        except (OSError, ValueError):  # ValueError: a path that is not valid UTF-8
             return False

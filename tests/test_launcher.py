@@ -3,6 +3,7 @@
 PATH holds only those tools, so a launcher that reaches for python3, sudo, pip, curl or a package manager fails here,
 and the script runs under `sh` (dash on most systems, so bash-only syntax fails too).
 """
+
 import os
 import platform
 import shutil
@@ -48,8 +49,14 @@ class TestLauncher(unittest.TestCase):
 
     def launch(self) -> subprocess.CompletedProcess:
         return subprocess.run(
-            ["sh", "start.sh"], cwd=self.project, env={"PATH": self.tools, "DISPLAY": ":0"},
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60,
+            ["sh", "start.sh"],
+            cwd=self.project,
+            env={"PATH": self.tools, "DISPLAY": ":0"},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=60,
             check=False,
         )
 
@@ -82,7 +89,7 @@ class TestLauncher(unittest.TestCase):
         old = os.path.join(self.unpacked, "from-the-old-version")
         open(old, "w").close()
         self.make_bundle()
-        later = time.time() + 5        # what `git pull` does to the file: a newer modification time
+        later = time.time() + 5  # what `git pull` does to the file: a newer modification time
         os.utime(self.bundle, (later, later))
         self.launch()
         self.assertFalse(os.path.exists(old))
@@ -161,7 +168,7 @@ class TestLauncher(unittest.TestCase):
                 os.chmod(log, mode)
                 result = self.launch()
                 self.assertEqual(result.returncode, 0, result.stdout)
-                self.assertEqual(len(self.started()), n)                # the program was started
+                self.assertEqual(len(self.started()), n)  # the program was started
                 self.assertEqual(stat.S_IMODE(os.stat(log).st_mode), 0o644)
 
     def test_the_log_under_its_earlier_name_goes(self):
@@ -177,19 +184,26 @@ class TestLauncher(unittest.TestCase):
         # A double click on the first start ran two launchers that unpacked into the same folder at once, and one of
         # them started the program on a runtime that was still being written (measured: 4 rounds of 15).
         self.make_bundle()
-        other = subprocess.Popen(["sleep", "60"])                       # the launcher that is unpacking right now
+        other = subprocess.Popen(["sleep", "60"])  # the launcher that is unpacking right now
         self.addCleanup(other.wait)
         self.addCleanup(other.kill)
         lock = self.unpacked + ".lock"
         os.makedirs(lock)
         with open(os.path.join(lock, "pid"), "w") as f:
             f.write(f"{other.pid}\n")
-        launcher = subprocess.Popen(["sh", "start.sh"], cwd=self.project, env={"PATH": self.tools, "DISPLAY": ":0"},
-                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        launcher = subprocess.Popen(
+            ["sh", "start.sh"],
+            cwd=self.project,
+            env={"PATH": self.tools, "DISPLAY": ":0"},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
         self.addCleanup(lambda: launcher.poll() is None and launcher.kill())
         time.sleep(2)
-        self.assertEqual(self.started(), [])                            # it waits
-        os.makedirs(self.unpacked, exist_ok=True)                       # the other one finishes and lets go
+        self.assertEqual(self.started(), [])  # it waits
+        os.makedirs(self.unpacked, exist_ok=True)  # the other one finishes and lets go
         subprocess.run(["tar", "-xzf", self.bundle, "-C", self.unpacked], check=True)
         mine = os.path.join(self.unpacked, "from the other launcher")
         open(mine, "w").close()
@@ -203,7 +217,7 @@ class TestLauncher(unittest.TestCase):
     def test_a_lock_left_by_a_killed_launch_does_not_block(self):
         self.make_bundle()
         gone = subprocess.Popen(["true"])
-        gone.wait()                                                     # its pid belongs to nobody now
+        gone.wait()  # its pid belongs to nobody now
         lock = self.unpacked + ".lock"
         os.makedirs(lock)
         with open(os.path.join(lock, "pid"), "w") as f:
@@ -217,19 +231,26 @@ class TestLauncher(unittest.TestCase):
         # With CDPATH set, cd looks there first, and with "." in it (a common setting) dash and bash print where they
         # went: the real bin/python starts with rt=$(cd "$(dirname "$0")/.." && pwd -P), which then held the path
         # twice, and the program could not start (measured). The script was started as "sh <folder>/start.sh".
-        self.make_bundle('#!/bin/sh\nrt=$(cd "$(dirname "$0")/.." && pwd -P)\n'
-                         'case $rt in *"\n"*) rt="(the path twice)" ;; esac\n'
-                         'echo "$(pwd)|$rt|$*" >> started.log\nexec sleep 3\n')
+        self.make_bundle(
+            '#!/bin/sh\nrt=$(cd "$(dirname "$0")/.." && pwd -P)\n'
+            'case $rt in *"\n"*) rt="(the path twice)" ;; esac\n'
+            'echo "$(pwd)|$rt|$*" >> started.log\nexec sleep 3\n'
+        )
         name = os.path.basename(self.project)
         decoy = tempfile.mkdtemp(prefix="decoy_", dir=SANDBOX)
-        os.mkdir(os.path.join(decoy, name))                           # another folder of the same name
+        os.mkdir(os.path.join(decoy, name))  # another folder of the same name
         for cdpath in (f".:{decoy}", f"{decoy}:."):
             with self.subTest(CDPATH=cdpath):
                 open(os.path.join(self.project, "started.log"), "w").close()
                 result = subprocess.run(
-                    ["sh", os.path.join(name, "start.sh")], cwd=os.path.dirname(self.project),
+                    ["sh", os.path.join(name, "start.sh")],
+                    cwd=os.path.dirname(self.project),
                     env={"PATH": self.tools, "DISPLAY": ":0", "CDPATH": cdpath},
-                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    timeout=60,
                     check=False,
                 )
                 self.assertEqual(result.returncode, 0, result.stdout)

@@ -1,4 +1,5 @@
 """Auto-detects installed browsers and extracts the login cookies of a Site."""
+
 import contextlib
 import logging
 import os
@@ -16,7 +17,7 @@ from .config import Config
 from .sites import Site
 from .system import ProcessManager, atomic_write_lines
 
-_SNAPSHOT_TRIES = 3   # attempts to get a consistent copy of a live browser database
+_SNAPSHOT_TRIES = 3  # attempts to get a consistent copy of a live browser database
 _SNAPSHOT_PREFIX = "xdl-cookies-"
 # Seconds. A copy of a database lives for a second or two, and the copy of Firefox's login that cookie_args() makes
 # for yt-dlp as long as one run of it: one instance runs one at a time, so an older copy was left by a killed run. Only
@@ -76,20 +77,20 @@ class BrowserCookieManager:
     """Auto-detects system browsers and extracts the login cookies of one *site*."""
 
     _CHROMIUM_DIRS: ClassVar[dict[str, str]] = {
-        "chrome":   "google-chrome",
+        "chrome": "google-chrome",
         "chromium": "chromium",
-        "brave":    os.path.join("BraveSoftware", "Brave-Browser"),
-        "opera":    "opera",
-        "edge":     "microsoft-edge",
-        "vivaldi":  "vivaldi",
+        "brave": os.path.join("BraveSoftware", "Brave-Browser"),
+        "opera": "opera",
+        "edge": "microsoft-edge",
+        "vivaldi": "vivaldi",
     }
     _CHROMIUM_FLATPAK_IDS: ClassVar[dict[str, str]] = {
-        "chrome":   "com.google.Chrome",
+        "chrome": "com.google.Chrome",
         "chromium": "org.chromium.Chromium",
-        "brave":    "com.brave.Browser",
-        "opera":    "com.opera.Opera",
-        "edge":     "com.microsoft.Edge",
-        "vivaldi":  "com.vivaldi.Vivaldi",
+        "brave": "com.brave.Browser",
+        "opera": "com.opera.Opera",
+        "edge": "com.microsoft.Edge",
+        "vivaldi": "com.vivaldi.Vivaldi",
     }
 
     @classmethod
@@ -98,8 +99,8 @@ class BrowserCookieManager:
         cfg = _xdg_config_home()
         if browser == "firefox":
             return [
-                os.path.join(cfg, "mozilla", "firefox"),          # Firefox 147+ (XDG layout)
-                os.path.join(home, ".mozilla", "firefox"),        # classic layout
+                os.path.join(cfg, "mozilla", "firefox"),  # Firefox 147+ (XDG layout)
+                os.path.join(home, ".mozilla", "firefox"),  # classic layout
                 os.path.join(home, "snap", "firefox", "common", ".mozilla", "firefox"),
                 os.path.join(home, ".var", "app", "org.mozilla.firefox", ".mozilla", "firefox"),
                 os.path.join(home, ".var", "app", "org.mozilla.firefox", "config", "mozilla", "firefox"),
@@ -136,6 +137,7 @@ class BrowserCookieManager:
                 return p.stat().st_mtime
             except OSError:
                 return 0.0
+
         return sorted(set(paths), key=mtime, reverse=True)
 
     def _cookie_dbs(self, browser: str) -> list[Path]:
@@ -198,9 +200,11 @@ class BrowserCookieManager:
             # 1601-01-01 (11644473600 s before 1970); 0 is a session cookie.
             table, column = "cookies", "host_key"
             unexpired = f"(expires_utc = 0 OR expires_utc > ({_NOW_SQL} + 11644473600) * 1000000)"
-        sql = (f"SELECT COUNT(*) FROM {table} "
-               f"WHERE {_host_sql(column, self.site.cookie_domains)} "
-               f"AND name = '{self.site.login_cookie}' AND {unexpired}")
+        sql = (
+            f"SELECT COUNT(*) FROM {table} "
+            f"WHERE {_host_sql(column, self.site.cookie_domains)} "
+            f"AND name = '{self.site.login_cookie}' AND {unexpired}"
+        )
         try:
             return self._query_copy(db_path, sql)[0][0] > 0
         except (sqlite3.Error, OSError, IndexError) as e:
@@ -208,8 +212,7 @@ class BrowserCookieManager:
             return False
 
     def _installed_browsers(self) -> list[str]:
-        return [b for b in Config.SUPPORTED_BROWSERS
-                if any(os.path.isdir(r) for r in self._browser_roots(b))]
+        return [b for b in Config.SUPPORTED_BROWSERS if any(os.path.isdir(r) for r in self._browser_roots(b))]
 
     def detect_browser(self) -> str | None:
         """Returns the first browser (and remembers the profile) holding a login cookie."""
@@ -222,8 +225,7 @@ class BrowserCookieManager:
                     self._detected_browser = browser
                     self._detected_profile = self._profile_dir(browser, db_path)
                     self._logger.info(
-                        "Detected browser logged into %s: %s (%s)",
-                        self.site.name, browser, self._detected_profile
+                        "Detected browser logged into %s: %s (%s)", self.site.name, browser, self._detected_profile
                     )
                     return browser
 
@@ -243,8 +245,8 @@ class BrowserCookieManager:
             "CASE WHEN host LIKE '.%' THEN 'TRUE' ELSE 'FALSE' END, "
             "path, "
             "CASE WHEN isSecure THEN 'TRUE' ELSE 'FALSE' END, "
-            f"COALESCE({_FIREFOX_EXPIRY_SQL}, 0), name, value "       # a cookies file counts seconds
-            f"FROM moz_cookies WHERE {_host_sql('host', self.site.cookie_domains)}"
+            f"COALESCE({_FIREFOX_EXPIRY_SQL}, 0), name, value "  # a cookies file counts seconds
+            f"FROM moz_cookies WHERE {_host_sql('host', self.site.cookie_domains)}",
         )
 
     def _export_firefox_cookies(self, db_path: Path, path: str) -> bool:
@@ -270,7 +272,7 @@ class BrowserCookieManager:
             # Tabs / newlines inside a field would corrupt the Netscape format.
             if any(ch in fld for fld in fields for ch in "\t\r\n"):
                 continue
-            lines.append('\t'.join(fields))
+            lines.append("\t".join(fields))
         try:
             # 0600: the file contains the account session token.
             atomic_write_lines(path, lines, mode=0o600)
@@ -299,8 +301,9 @@ class BrowserCookieManager:
             yield args
             return
         try:
-            private = tempfile.TemporaryDirectory(prefix=_SNAPSHOT_PREFIX, dir=_snapshot_folder(),
-                                                  ignore_cleanup_errors=True)
+            private = tempfile.TemporaryDirectory(
+                prefix=_SNAPSHOT_PREFIX, dir=_snapshot_folder(), ignore_cleanup_errors=True
+            )
         except OSError as e:
             self._logger.warning("! Cannot write %s: %s", _snapshot_folder(), e)
             yield args
@@ -312,8 +315,7 @@ class BrowserCookieManager:
 
     def is_using_browser(self, browser: str) -> bool:
         args = self._cookie_args or []
-        return (len(args) == 2 and args[0] == "--cookies-from-browser"
-                and args[1].split(":", 1)[0] == browser)
+        return len(args) == 2 and args[0] == "--cookies-from-browser" and args[1].split(":", 1)[0] == browser
 
     def ensure_cookies(self) -> bool:
         """Resolves the cookie source once; every download then uses the same, verified source."""
@@ -331,14 +333,10 @@ class BrowserCookieManager:
             # Firefox cookies are plain sqlite: no probe needed, cookie_args() copies them for every run of yt-dlp.
             # Chromium's are encrypted: only yt-dlp can read them.
             if browser == "firefox" or self._test_browser_cookies(spec):
-                self._logger.info(
-                    "✓ Browser cookies available (%s), will be used automatically", browser
-                )
+                self._logger.info("✓ Browser cookies available (%s), will be used automatically", browser)
                 self._cookie_args = ["--cookies-from-browser", spec]
                 return True
-            self._logger.warning(
-                "! yt-dlp failed to extract cookies from %s, trying fallback...", browser
-            )
+            self._logger.warning("! yt-dlp failed to extract cookies from %s, trying fallback...", browser)
 
         if self._check_cookies_file():
             self._cookie_args = ["--cookies", self.cookies_file]
@@ -357,9 +355,7 @@ class BrowserCookieManager:
         self._logger.warning(
             "! Cannot acquire cookies, will attempt download as guest (success rate is extremely low)."
         )
-        self._logger.warning(
-            "   It is recommended to log into %s in your browser and try again.", self.site.name
-        )
+        self._logger.warning("   It is recommended to log into %s in your browser and try again.", self.site.name)
         self._cookie_args = []
         return False
 
@@ -377,23 +373,32 @@ class BrowserCookieManager:
             return ["--cookies-from-browser", spec]
         self._logger.warning(
             "! Could not read any cookies from %s (Settings → Advanced): other sites are downloaded as a guest.",
-            browser
+            browser,
         )
         return []
 
     def _test_browser_cookies(self, spec: str) -> bool:
         try:
             result = ProcessManager.run(
-                [Config.YT_DLP_EXE, "--ignore-config", "--cookies-from-browser", spec,
-                 "--simulate", "--skip-download",
-                 "--", self.site.probe_url],
+                [
+                    Config.YT_DLP_EXE,
+                    "--ignore-config",
+                    "--cookies-from-browser",
+                    spec,
+                    "--simulate",
+                    "--skip-download",
+                    "--",
+                    self.site.probe_url,
+                ],
                 timeout=Config.COOKIE_TEST_TIMEOUT,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
             )
             output = (result.stdout or "") + (result.stderr or "")
             m = re.search(r"Extracted (\d+) cookies from", output)
             return bool(m and int(m.group(1)) > 0)
-        except (OSError, subprocess.TimeoutExpired) as e:       # not a Stop (ShutdownRequested): that goes through
+        except (OSError, subprocess.TimeoutExpired) as e:  # not a Stop (ShutdownRequested): that goes through
             self._logger.debug("Cookie extraction test failed for %s: %s", spec, e)
             return False
 
@@ -411,7 +416,7 @@ class BrowserCookieManager:
             pass
 
         try:
-            with open(path, 'r', encoding='utf-8') as f:
+            with open(path, "r", encoding="utf-8") as f:
                 content = f.read()
         except (OSError, UnicodeDecodeError) as e:
             self._logger.warning("! Cannot read %s: %s", name, e)
@@ -419,18 +424,14 @@ class BrowserCookieManager:
 
         missing = [c for c in self.site.required_cookies if f"\t{c}\t" not in content]
         if missing:
+            self._logger.warning("! %s is missing key login cookies: %s", name, ", ".join(missing))
             self._logger.warning(
-                "! %s is missing key login cookies: %s", name, ", ".join(missing)
-            )
-            self._logger.warning(
-                "   %s restricts media access for guests. Most videos will fail to download.",
-                self.site.name
+                "   %s restricts media access for guests. Most videos will fail to download.", self.site.name
             )
             self._logger.warning(
                 "   Please log into the site in your browser first; the downloader will automatically read the browser cookies."
             )
             return False
 
-        self._logger.info("✓ %s authentication is valid (%s)",
-                          name, " + ".join(self.site.required_cookies))
+        self._logger.info("✓ %s authentication is valid (%s)", name, " + ".join(self.site.required_cookies))
         return True

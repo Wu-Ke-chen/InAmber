@@ -1,4 +1,5 @@
 """cookies.py: finding the browser profile (or the cookies file) that holds the login."""
+
 import json
 import os
 import shutil
@@ -12,8 +13,20 @@ from pathlib import Path
 from unittest import mock
 
 from common import (
-    Base, BrowserCookieManager, Config, DownloaderCore, ProcessManager, REAL_YTDLP, SANDBOX, SANDBOX_CONFIG,
-    SANDBOX_HOME, ShutdownRequested, cookies_path, make_chromium_cookies, make_firefox_profile, sites,
+    REAL_YTDLP,
+    SANDBOX,
+    SANDBOX_CONFIG,
+    SANDBOX_HOME,
+    Base,
+    BrowserCookieManager,
+    Config,
+    DownloaderCore,
+    ProcessManager,
+    ShutdownRequested,
+    cookies_path,
+    make_chromium_cookies,
+    make_firefox_profile,
+    sites,
     write_fake_ytdlp,
 )
 
@@ -33,8 +46,11 @@ class TestCookies(Base):
 
     def test_no_false_positive_from_lookalike_hosts(self):
         # Old query (LIKE '%x.com%') matched netflix.com / box.com -> wrong browser + leaked cookies
-        prof = make_firefox_profile(os.path.join(self.home, ".mozilla", "firefox"), "p.default",
-                                    [("auth_token", "BOX", ".box.com"), ("sess", "N", ".netflix.com")])
+        prof = make_firefox_profile(
+            os.path.join(self.home, ".mozilla", "firefox"),
+            "p.default",
+            [("auth_token", "BOX", ".box.com"), ("sess", "N", ".netflix.com")],
+        )
         m = BrowserCookieManager(self.log, sites.X)
         self.assertIsNone(m.detect_browser())
         exported = os.path.join(self.base, "exported.txt")
@@ -42,26 +58,34 @@ class TestCookies(Base):
         self.assertFalse(os.path.exists(exported))
 
     def test_firefox_xdg_detect_and_export(self):
-        root = os.path.join(self.home, ".config", "mozilla", "firefox")   # Firefox 147+ layout
+        root = os.path.join(self.home, ".config", "mozilla", "firefox")  # Firefox 147+ layout
         make_firefox_profile(root, "old.default", [("sess", "N", ".netflix.com")])
-        prof = make_firefox_profile(root, "main.default-release", [
-            ("auth_token", "AAA", ".x.com"), ("ct0", "BBB", ".x.com"),
-            ("guest_id", "G", "twitter.com"), ("sess", "NETFLIX", ".netflix.com"),
-            ("auth_token", "BOX", ".box.com"), ("k", "SUB", "api.x.com"),
-        ])
+        prof = make_firefox_profile(
+            root,
+            "main.default-release",
+            [
+                ("auth_token", "AAA", ".x.com"),
+                ("ct0", "BBB", ".x.com"),
+                ("guest_id", "G", "twitter.com"),
+                ("sess", "NETFLIX", ".netflix.com"),
+                ("auth_token", "BOX", ".box.com"),
+                ("k", "SUB", "api.x.com"),
+            ],
+        )
         m = BrowserCookieManager(self.log, sites.X)
         self.assertEqual(m.detect_browser(), "firefox")
         self.assertEqual(m._detected_profile, prof)
         self.assertTrue(m.ensure_cookies())
         import http.cookiejar
-        with m.cookie_args() as args:                   # what one run of yt-dlp gets
+
+        with m.cookie_args() as args:  # what one run of yt-dlp gets
             self.assertEqual(args[0], "--cookies")
             with open(args[1], encoding="utf-8") as f:
                 content = f.read()
             mode = stat.S_IMODE(os.stat(args[1]).st_mode)
             jar = http.cookiejar.MozillaCookieJar(args[1])
-            jar.load(ignore_expires=True)               # loadable as a cookie jar
-        self.assertFalse(os.path.exists(args[1]))       # gone when the run is over
+            jar.load(ignore_expires=True)  # loadable as a cookie jar
+        self.assertFalse(os.path.exists(args[1]))  # gone when the run is over
         self.assertTrue(content.startswith("# Netscape HTTP Cookie File"))
         self.assertIn("\tauth_token\tAAA", content)
         self.assertIn("\tct0\tBBB", content)
@@ -79,11 +103,14 @@ class TestCookies(Base):
         db = sqlite3.connect(os.path.join(prof, "cookies.sqlite"))
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("PRAGMA wal_autocheckpoint=0")
-        db.execute("CREATE TABLE moz_cookies (id INTEGER PRIMARY KEY, name TEXT, value TEXT, host TEXT, "
-                   "path TEXT, expiry INTEGER, isSecure INTEGER)")
+        db.execute(
+            "CREATE TABLE moz_cookies (id INTEGER PRIMARY KEY, name TEXT, value TEXT, host TEXT, "
+            "path TEXT, expiry INTEGER, isSecure INTEGER)"
+        )
         db.commit()
-        db.execute("INSERT INTO moz_cookies (name,value,host,path,expiry,isSecure) "
-                   "VALUES ('auth_token','W','.x.com','/',0,1)")
+        db.execute(
+            "INSERT INTO moz_cookies (name,value,host,path,expiry,isSecure) VALUES ('auth_token','W','.x.com','/',0,1)"
+        )
         db.commit()  # stays in -wal while the connection is open (like a running Firefox)
         try:
             self.assertTrue(os.path.getsize(os.path.join(prof, "cookies.sqlite-wal")) > 0)
@@ -96,17 +123,20 @@ class TestCookies(Base):
         # The browser may checkpoint between our copy of the db and of its -wal: the copy is then
         # "malformed" and used to be reported as "no login cookie" (silent false negative).
         root = os.path.join(self.home, ".mozilla", "firefox")
-        prof = make_firefox_profile(root, "m.default",
-                                    [("auth_token", "A", ".x.com")] +
-                                    [(f"n{i}", "v", f"h{i}.example.com") for i in range(3000)])
+        prof = make_firefox_profile(
+            root,
+            "m.default",
+            [("auth_token", "A", ".x.com")] + [(f"n{i}", "v", f"h{i}.example.com") for i in range(3000)],
+        )
         real_copy, calls = shutil.copyfile, []
 
         def torn_copy(src, dst, **kw):
             real_copy(src, dst, **kw)
             calls.append(src)
-            if len(calls) == 1:                 # The first snapshot is intentionally truncated (torn).
+            if len(calls) == 1:  # The first snapshot is intentionally truncated (torn).
                 with open(dst, "r+b") as f:
                     f.truncate(8192)
+
         with mock.patch.object(shutil, "copyfile", torn_copy):
             m = BrowserCookieManager(self.log, sites.X)
             self.assertEqual(m.detect_browser(), "firefox")
@@ -122,6 +152,7 @@ class TestCookies(Base):
             real_copy(src, dst, **kw)
             with open(dst, "r+b") as f:
                 f.truncate(8192)
+
         with mock.patch.object(shutil, "copyfile", torn_copy):
             self.assertIsNone(BrowserCookieManager(self.log, sites.X).detect_browser())
 
@@ -133,8 +164,9 @@ class TestCookies(Base):
         db.commit()
         db.close()
         exported = os.path.join(self.base, "exported.txt")
-        self.assertTrue(BrowserCookieManager(self.log, sites.X)._export_firefox_cookies(Path(prof) / "cookies.sqlite",
-                                                                                        exported))
+        self.assertTrue(
+            BrowserCookieManager(self.log, sites.X)._export_firefox_cookies(Path(prof) / "cookies.sqlite", exported)
+        )
         with open(exported) as f:
             content = f.read()
         self.assertNotIn("None", content)
@@ -142,12 +174,21 @@ class TestCookies(Base):
 
     def test_a_cookie_with_a_tab_or_newline_is_left_out_of_the_export(self):
         # It would split or break a line of the Netscape file, and yt-dlp would read the wrong columns.
-        prof = make_firefox_profile(self.home, "d.default", [
-            ("auth_token", "A", ".x.com"), ("ct0", "B", ".x.com"),
-            ("tab", "a\tb", ".x.com"), ("newline", "a\nb", ".x.com"), ("crlf", "a\r\nb", ".x.com")])
+        prof = make_firefox_profile(
+            self.home,
+            "d.default",
+            [
+                ("auth_token", "A", ".x.com"),
+                ("ct0", "B", ".x.com"),
+                ("tab", "a\tb", ".x.com"),
+                ("newline", "a\nb", ".x.com"),
+                ("crlf", "a\r\nb", ".x.com"),
+            ],
+        )
         exported = os.path.join(self.base, "exported.txt")
-        self.assertTrue(BrowserCookieManager(self.log, sites.X)._export_firefox_cookies(Path(prof) / "cookies.sqlite",
-                                                                                        exported))
+        self.assertTrue(
+            BrowserCookieManager(self.log, sites.X)._export_firefox_cookies(Path(prof) / "cookies.sqlite", exported)
+        )
         with open(exported, encoding="utf-8") as f:
             rows = [line.split("\t") for line in f.read().splitlines() if line and not line.startswith("#")]
         self.assertEqual([len(row) for row in rows], [7, 7])
@@ -156,22 +197,24 @@ class TestCookies(Base):
     def test_chromium_profile_detection(self):
         cfg = os.path.join(self.home, ".config")
         # Chrome installed but not logged in, Brave logged in on "Profile 2"
-        make_chromium_cookies(os.path.join(cfg, "google-chrome", "Default", "Network", "Cookies"),
-                              [("sess", ".netflix.com")])
-        make_chromium_cookies(os.path.join(cfg, "BraveSoftware", "Brave-Browser", "Profile 2", "Network", "Cookies"),
-                              [("auth_token", ".x.com"), ("ct0", ".x.com")])
+        make_chromium_cookies(
+            os.path.join(cfg, "google-chrome", "Default", "Network", "Cookies"), [("sess", ".netflix.com")]
+        )
+        make_chromium_cookies(
+            os.path.join(cfg, "BraveSoftware", "Brave-Browser", "Profile 2", "Network", "Cookies"),
+            [("auth_token", ".x.com"), ("ct0", ".x.com")],
+        )
         m = BrowserCookieManager(self.log, sites.X)
         self.assertEqual(m.detect_browser(), "brave")
-        self.assertEqual(m._detected_profile,
-                         os.path.join(cfg, "BraveSoftware", "Brave-Browser", "Profile 2"))
-        self.assertEqual(m._browser_spec("brave", m._detected_profile),
-                         "brave:" + m._detected_profile)
+        self.assertEqual(m._detected_profile, os.path.join(cfg, "BraveSoftware", "Brave-Browser", "Profile 2"))
+        self.assertEqual(m._browser_spec("brave", m._detected_profile), "brave:" + m._detected_profile)
 
         # Snap Chromium layout (Ubuntu default)
         shutil.rmtree(os.path.join(cfg, "BraveSoftware"))
         snap_prof = os.path.join(self.home, "snap", "chromium", "common", "chromium", "Default")
-        make_chromium_cookies(os.path.join(snap_prof, "Network", "Cookies"),
-                              [("auth_token", ".x.com"), ("ct0", ".x.com")])
+        make_chromium_cookies(
+            os.path.join(snap_prof, "Network", "Cookies"), [("auth_token", ".x.com"), ("ct0", ".x.com")]
+        )
         m2 = BrowserCookieManager(self.log, sites.X)
         self.assertEqual(m2.detect_browser(), "chromium")
         self.assertEqual(m2._detected_profile, snap_prof)
@@ -179,8 +222,11 @@ class TestCookies(Base):
     @unittest.skipUnless(os.path.exists(REAL_YTDLP), "real yt-dlp not present")
     def test_ensure_cookies_with_real_ytdlp(self):
         shutil.copy(REAL_YTDLP, Config.YT_DLP_EXE)
-        prof = make_firefox_profile(os.path.join(self.home, ".config", "mozilla", "firefox"), "x.default",
-                                    [("auth_token", "AAA", ".x.com"), ("ct0", "BBB", ".x.com")])
+        prof = make_firefox_profile(
+            os.path.join(self.home, ".config", "mozilla", "firefox"),
+            "x.default",
+            [("auth_token", "AAA", ".x.com"), ("ct0", "BBB", ".x.com")],
+        )
         m = BrowserCookieManager(self.log, sites.X)
         self.assertTrue(m.ensure_cookies())
         self.assertEqual(m.get_cookie_args(), ["--cookies-from-browser", "firefox:" + prof])
@@ -188,11 +234,25 @@ class TestCookies(Base):
         # What a run gets instead is our copy: the real yt-dlp loads it, and writes its cookie jar back into it.
         info = os.path.join(self.base, "info.json")
         with open(info, "w") as f:
-            json.dump({"id": "1", "title": "t", "ext": "mp4", "url": "http://127.0.0.1:9/x.mp4", "protocol": "http",
-                       "_type": "video"}, f)
+            json.dump(
+                {
+                    "id": "1",
+                    "title": "t",
+                    "ext": "mp4",
+                    "url": "http://127.0.0.1:9/x.mp4",
+                    "protocol": "http",
+                    "_type": "video",
+                },
+                f,
+            )
         with m.cookie_args() as args:
-            run = subprocess.run([REAL_YTDLP, "--ignore-config", *args, "--load-info-json", info, "--simulate"],
-                                 capture_output=True, text=True, timeout=120, check=False)
+            run = subprocess.run(
+                [REAL_YTDLP, "--ignore-config", *args, "--load-info-json", info, "--simulate"],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
             with open(args[1]) as f:
                 saved = f.read()
         self.assertEqual(run.returncode, 0, run.stderr)
@@ -205,11 +265,14 @@ class TestCookies(Base):
         with open(Config.YT_DLP_EXE, "w") as f:
             f.write("#!/bin/sh\necho 'ERROR: failed to decrypt' >&2\nexit 1\n")
         os.chmod(Config.YT_DLP_EXE, 0o755)
-        make_chromium_cookies(os.path.join(self.home, ".config", "chromium", "Default", "Cookies"),
-                              [("auth_token", ".x.com")])
+        make_chromium_cookies(
+            os.path.join(self.home, ".config", "chromium", "Default", "Cookies"), [("auth_token", ".x.com")]
+        )
         with open(cookies_path(), "w") as f:
-            f.write("# Netscape HTTP Cookie File\n.x.com\tTRUE\t/\tTRUE\t0\tauth_token\tA\n"
-                    ".x.com\tTRUE\t/\tTRUE\t0\tct0\tB\n")
+            f.write(
+                "# Netscape HTTP Cookie File\n.x.com\tTRUE\t/\tTRUE\t0\tauth_token\tA\n"
+                ".x.com\tTRUE\t/\tTRUE\t0\tct0\tB\n"
+            )
         os.chmod(cookies_path(), 0o664)
         m = BrowserCookieManager(self.log, sites.X)
         self.assertTrue(m.ensure_cookies())
@@ -220,21 +283,21 @@ class TestCookies(Base):
         # _test_browser_cookies() names the errors it takes: anything else is a bug and must not pass for "no cookies".
         m = BrowserCookieManager(self.log, sites.X)
         with self.subTest("yt-dlp is missing"):
-            self.assertFalse(m._test_browser_cookies("firefox"))             # FileNotFoundError
+            self.assertFalse(m._test_browser_cookies("firefox"))  # FileNotFoundError
         with open(Config.YT_DLP_EXE, "w") as f:
             f.write("not a program\n")
         os.chmod(Config.YT_DLP_EXE, 0o755)
         with self.subTest("yt-dlp is not a program"):
-            self.assertFalse(m._test_browser_cookies("firefox"))             # OSError: Exec format error
+            self.assertFalse(m._test_browser_cookies("firefox"))  # OSError: Exec format error
         write_fake_ytdlp("sleep 30")
         with self.subTest("yt-dlp never finishes"), mock.patch.object(Config, "COOKIE_TEST_TIMEOUT", 0.3):
-            self.assertFalse(m._test_browser_cookies("firefox"))             # TimeoutExpired
+            self.assertFalse(m._test_browser_cookies("firefox"))  # TimeoutExpired
 
     def test_the_probe_of_a_browser_lets_a_stop_through(self):
         self.install_fake_tools()
         ProcessManager.cancel()
         self.addCleanup(ProcessManager.clear_cancel)
-        with self.assertRaises(ShutdownRequested):                           # Stop: CancelRequested, a subclass of it
+        with self.assertRaises(ShutdownRequested):  # Stop: CancelRequested, a subclass of it
             BrowserCookieManager(self.log, sites.X)._test_browser_cookies("firefox")
 
     def test_guest_mode(self):
@@ -246,15 +309,18 @@ class TestCookies(Base):
     def test_a_cookies_file_that_is_not_text_is_not_a_login(self):
         self.install_fake_tools()
         with open(cookies_path(), "wb") as f:
-            f.write(b"\xff\xfe\x00\x80" * 64)               # e.g. a browser's cookie database saved under this name
+            f.write(b"\xff\xfe\x00\x80" * 64)  # e.g. a browser's cookie database saved under this name
         m = BrowserCookieManager(self.log, sites.X)
         self.assertFalse(m.ensure_cookies())
         self.assertEqual(m.get_cookie_args(), [])
 
     def test_firefox_skips_redundant_probe(self):
         self.install_fake_tools()
-        prof = make_firefox_profile(os.path.join(self.home, ".mozilla", "firefox"), "f.default",
-                                    [("auth_token", "AAA", ".x.com"), ("ct0", "BBB", ".x.com")])
+        prof = make_firefox_profile(
+            os.path.join(self.home, ".mozilla", "firefox"),
+            "f.default",
+            [("auth_token", "AAA", ".x.com"), ("ct0", "BBB", ".x.com")],
+        )
         m = BrowserCookieManager(self.log, sites.X)
         with mock.patch.object(m, "_test_browser_cookies") as m_probe:
             self.assertTrue(m.ensure_cookies())
@@ -266,24 +332,41 @@ class TestASiteWithoutALoginCookieIsNotLookedUp(Base):
     """A site that names no login cookie (the one for every other site, see sites.py) was looked up like X: every browser
     database was copied for a query that names no host (an SQL syntax error), yt-dlp probed every installed browser, and
     the cookies file of no name was the project folder itself, which then got mode 0600 and locked the program out."""
-    GUEST = sites.Site(name="Guest", url_prefixes=("https://video.example/",), cookie_domains=(), login_cookie="",
-                       required_cookies=(), probe_url="", cookies_name="")
+
+    GUEST = sites.Site(
+        name="Guest",
+        url_prefixes=("https://video.example/",),
+        cookie_domains=(),
+        login_cookie="",
+        required_cookies=(),
+        probe_url="",
+        cookies_name="",
+    )
 
     def setUp(self):
         super().setUp()
-        self.install_fake_tools()                       # a probe of a browser would show up in calls.log
+        self.install_fake_tools()  # a probe of a browser would show up in calls.log
         self.home = tempfile.mkdtemp(prefix="home_", dir=SANDBOX)
-        patcher = mock.patch.dict(os.environ, {"HOME": self.home, "XDG_CONFIG_HOME": os.path.join(self.home, ".config"),
-                                               "XDG_RUNTIME_DIR": tempfile.mkdtemp(prefix="run_", dir=SANDBOX)})
+        patcher = mock.patch.dict(
+            os.environ,
+            {
+                "HOME": self.home,
+                "XDG_CONFIG_HOME": os.path.join(self.home, ".config"),
+                "XDG_RUNTIME_DIR": tempfile.mkdtemp(prefix="run_", dir=SANDBOX),
+            },
+        )
         patcher.start()
         self.addCleanup(patcher.stop)
-        make_firefox_profile(os.path.join(self.home, ".mozilla", "firefox"), "p.default",
-                             [("sid", "A", ".video.example")])
-        make_chromium_cookies(os.path.join(self.home, ".config", "google-chrome", "Default", "Network", "Cookies"),
-                              [("sid", ".video.example")])
+        make_firefox_profile(
+            os.path.join(self.home, ".mozilla", "firefox"), "p.default", [("sid", "A", ".video.example")]
+        )
+        make_chromium_cookies(
+            os.path.join(self.home, ".config", "google-chrome", "Default", "Network", "Cookies"),
+            [("sid", ".video.example")],
+        )
         # mkdtemp made it 0700, which the cookies-file check leaves alone: only a folder others can read gets chmod.
         os.chmod(self.base, 0o755)
-        self.addCleanup(os.chmod, self.base, 0o700)     # also when the code under test took it away
+        self.addCleanup(os.chmod, self.base, 0o700)  # also when the code under test took it away
 
     def test_no_browser_is_looked_at_and_nothing_is_changed(self):
         m = BrowserCookieManager(self.log, self.GUEST)
@@ -306,8 +389,14 @@ class TestTheBrowserChosenForOtherSites(Base):
         super().setUp()
         self.install_fake_tools()
         self.home = tempfile.mkdtemp(prefix="home_", dir=SANDBOX)
-        patcher = mock.patch.dict(os.environ, {"HOME": self.home, "XDG_CONFIG_HOME": os.path.join(self.home, ".config"),
-                                               "XDG_RUNTIME_DIR": tempfile.mkdtemp(prefix="run_", dir=SANDBOX)})
+        patcher = mock.patch.dict(
+            os.environ,
+            {
+                "HOME": self.home,
+                "XDG_CONFIG_HOME": os.path.join(self.home, ".config"),
+                "XDG_RUNTIME_DIR": tempfile.mkdtemp(prefix="run_", dir=SANDBOX),
+            },
+        )
         patcher.start()
         self.addCleanup(patcher.stop)
         self.firefox = os.path.join(self.home, ".mozilla", "firefox")
@@ -331,11 +420,13 @@ class TestTheBrowserChosenForOtherSites(Base):
         os.utime(os.path.join(old, "cookies.sqlite"), (then, then))
         prof = make_firefox_profile(self.firefox, "new.default", [("sid", "NEW", ".video.example")])
         self.probe_prints("Extracted 3 cookies from firefox")
-        with mock.patch.object(Config, "OTHER_SITES_BROWSER", "firefox"), \
-                mock.patch("inamber.cookies.sqlite3.connect", wraps=sqlite3.connect) as connect:
+        with (
+            mock.patch.object(Config, "OTHER_SITES_BROWSER", "firefox"),
+            mock.patch("inamber.cookies.sqlite3.connect", wraps=sqlite3.connect) as connect,
+        ):
             m = BrowserCookieManager(self.log, sites.GENERIC)
             self.assertTrue(m.ensure_cookies())
-            with m.cookie_args() as args:             # a run gets it as it is: no copy of Firefox's database
+            with m.cookie_args() as args:  # a run gets it as it is: no copy of Firefox's database
                 self.assertEqual(args, ["--cookies-from-browser", "firefox:" + prof])
         self.assertFalse(connect.called)
         self.assertEqual(m.get_cookie_args(), ["--cookies-from-browser", "firefox:" + prof])
@@ -392,7 +483,7 @@ class TestCookieSnapshotsLeaveNothingBehind(Base):
 
     def test_a_copy_left_by_a_killed_run_is_removed(self):
         stale = self.leftover(self.run_dir, "xdl-cookies-k1ll3d00", age=3600)
-        running = self.leftover(self.run_dir, "xdl-cookies-n0wrun00", age=0)     # another copy of the app, right now
+        running = self.leftover(self.run_dir, "xdl-cookies-n0wrun00", age=0)  # another copy of the app, right now
         others = [self.leftover(self.run_dir, name, age=3600) for name in ("xdl_test_sandbox", "other-program")]
         self.query()
         self.assertFalse(os.path.exists(stale))
@@ -415,6 +506,7 @@ class TestFirefoxLoginReachesYtDlpWithoutAFileLeftBehind(Base):
     a cookies.txt the user had put there (another account's, for instance). It did not even help where it was meant to:
     yt-dlp reads Firefox's cookies.sqlite but not its write-ahead log, where a login of the last minutes still is
     (measured with yt-dlp 2026.11.04), and the "not logged in" error that follows is not retried at all."""
+
     URL = "https://x.com/u/status/1"
 
     def setUp(self):
@@ -422,9 +514,11 @@ class TestFirefoxLoginReachesYtDlpWithoutAFileLeftBehind(Base):
         self.install_fake_tools()
         Config.RETRY_DELAY = 0
         self.home = tempfile.mkdtemp(prefix="home_", dir=SANDBOX)
-        self.run_dir = tempfile.mkdtemp(prefix="run_", dir=SANDBOX)          # a private tmpfs on a real desktop
-        patcher = mock.patch.dict(os.environ, {"HOME": self.home, "XDG_CONFIG_HOME": os.path.join(self.home, ".config"),
-                                               "XDG_RUNTIME_DIR": self.run_dir})
+        self.run_dir = tempfile.mkdtemp(prefix="run_", dir=SANDBOX)  # a private tmpfs on a real desktop
+        patcher = mock.patch.dict(
+            os.environ,
+            {"HOME": self.home, "XDG_CONFIG_HOME": os.path.join(self.home, ".config"), "XDG_RUNTIME_DIR": self.run_dir},
+        )
         patcher.start()
         self.addCleanup(patcher.stop)
         self.firefox = os.path.join(self.home, ".mozilla", "firefox")
@@ -452,24 +546,31 @@ class TestFirefoxLoginReachesYtDlpWithoutAFileLeftBehind(Base):
         return core.run(self.URL)
 
     def test_a_failed_download_leaves_the_users_cookies_file_alone(self):
-        make_firefox_profile(self.firefox, "a.default", [("auth_token", "FIREFOX-ACCOUNT", ".x.com"),
-                                                         ("ct0", "FIREFOX-CT0", ".x.com")])
+        make_firefox_profile(
+            self.firefox, "a.default", [("auth_token", "FIREFOX-ACCOUNT", ".x.com"), ("ct0", "FIREFOX-CT0", ".x.com")]
+        )
         own = "# Netscape HTTP Cookie File\n" + "".join(
             TAB.join([".x.com", "TRUE", "/", "TRUE", "1999999999", name, value]) + "\n"
-            for name, value in (("auth_token", "OWN-ACCOUNT"), ("ct0", "OWN-CT0")))
+            for name, value in (("auth_token", "OWN-ACCOUNT"), ("ct0", "OWN-CT0"))
+        )
         with open(cookies_path(), "w") as f:
             f.write(own)
-        self.fake_ytdlp('echo "ERROR: unable to download video data: HTTP Error 500: Internal Server Error" >&2; exit 1')
+        self.fake_ytdlp(
+            'echo "ERROR: unable to download video data: HTTP Error 500: Internal Server Error" >&2; exit 1'
+        )
         self.assertFalse(self.download())
         with open(cookies_path()) as f:
             self.assertEqual(f.read(), own)
-        self.assertEqual(self.logins(), ["login 600 700"] * Config.MAX_RETRIES)     # every try had the login, privately
+        self.assertEqual(self.logins(), ["login 600 700"] * Config.MAX_RETRIES)  # every try had the login, privately
 
     def test_no_copy_of_the_login_is_left_behind(self):
-        make_firefox_profile(self.firefox, "a.default", [("auth_token", "FIREFOX-ACCOUNT", ".x.com"),
-                                                         ("ct0", "FIREFOX-CT0", ".x.com")])
+        make_firefox_profile(
+            self.firefox, "a.default", [("auth_token", "FIREFOX-ACCOUNT", ".x.com"), ("ct0", "FIREFOX-CT0", ".x.com")]
+        )
         before = set(os.listdir(self.base))
-        self.fake_ytdlp('echo "ERROR: unable to download video data: HTTP Error 500: Internal Server Error" >&2; exit 1')
+        self.fake_ytdlp(
+            'echo "ERROR: unable to download video data: HTTP Error 500: Internal Server Error" >&2; exit 1'
+        )
         self.assertFalse(self.download())
         self.assertEqual(set(os.listdir(self.base)) - before - {"calls.log", "logins.log"}, set())
         self.assertEqual(os.listdir(self.run_dir), [])
@@ -478,17 +579,23 @@ class TestFirefoxLoginReachesYtDlpWithoutAFileLeftBehind(Base):
         prof = os.path.join(self.firefox, "w.default")
         os.makedirs(prof)
         db = sqlite3.connect(os.path.join(prof, "cookies.sqlite"))
-        self.addCleanup(db.close)                       # still open, like a running Firefox: nothing checkpointed
+        self.addCleanup(db.close)  # still open, like a running Firefox: nothing checkpointed
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("PRAGMA wal_autocheckpoint=0")
-        db.execute("CREATE TABLE moz_cookies (id INTEGER PRIMARY KEY, name TEXT, value TEXT, host TEXT, "
-                   "path TEXT, expiry INTEGER, isSecure INTEGER)")
+        db.execute(
+            "CREATE TABLE moz_cookies (id INTEGER PRIMARY KEY, name TEXT, value TEXT, host TEXT, "
+            "path TEXT, expiry INTEGER, isSecure INTEGER)"
+        )
         db.commit()
-        db.execute("INSERT INTO moz_cookies (name,value,host,path,expiry,isSecure) "
-                   "VALUES ('auth_token','FRESH','.x.com','/',1999999999,1)")
+        db.execute(
+            "INSERT INTO moz_cookies (name,value,host,path,expiry,isSecure) "
+            "VALUES ('auth_token','FRESH','.x.com','/',1999999999,1)"
+        )
         db.commit()
-        self.fake_ytdlp('[ -n "$file" ] && grep -q auth_token "$file" && exit 0\n'
-                        'echo "ERROR: [twitter] 1: No video could be found in this tweet" >&2; exit 1')
+        self.fake_ytdlp(
+            '[ -n "$file" ] && grep -q auth_token "$file" && exit 0\n'
+            'echo "ERROR: [twitter] 1: No video could be found in this tweet" >&2; exit 1'
+        )
         self.assertTrue(self.download())
         self.assertEqual(self.logins(), ["login 600 700"])
 
@@ -498,19 +605,29 @@ class TestExpiredLoginsDoNotCount(Base):
     won over a valid cookies.txt, or over a browser that really is logged in, and every download then went out as a
     guest (measured: an auth_token 400 days past its expiry was chosen). Firefox 142 and later (database schema 16)
     store the expiry in milliseconds, so the date has to be read in the unit of the schema."""
+
     DAY = 86400
 
     def setUp(self):
         super().setUp()
         self.home = tempfile.mkdtemp(prefix="home_", dir=SANDBOX)
-        patcher = mock.patch.dict(os.environ, {"HOME": self.home, "XDG_CONFIG_HOME": os.path.join(self.home, ".config"),
-                                               "XDG_RUNTIME_DIR": tempfile.mkdtemp(prefix="run_", dir=SANDBOX)})
+        patcher = mock.patch.dict(
+            os.environ,
+            {
+                "HOME": self.home,
+                "XDG_CONFIG_HOME": os.path.join(self.home, ".config"),
+                "XDG_RUNTIME_DIR": tempfile.mkdtemp(prefix="run_", dir=SANDBOX),
+            },
+        )
         patcher.start()
         self.addCleanup(patcher.stop)
 
     def firefox(self, expiry: int, schema: int = 15):
-        prof = make_firefox_profile(os.path.join(self.home, ".mozilla", "firefox"), "p.default",
-                                    [("auth_token", "FIREFOX", ".x.com"), ("ct0", "FIREFOX", ".x.com")])
+        prof = make_firefox_profile(
+            os.path.join(self.home, ".mozilla", "firefox"),
+            "p.default",
+            [("auth_token", "FIREFOX", ".x.com"), ("ct0", "FIREFOX", ".x.com")],
+        )
         db = sqlite3.connect(os.path.join(prof, "cookies.sqlite"))
         db.execute("UPDATE moz_cookies SET expiry = ?", (expiry,))
         db.execute(f"PRAGMA user_version = {schema}")
@@ -519,19 +636,24 @@ class TestExpiredLoginsDoNotCount(Base):
 
     @staticmethod
     def chromium_time(unix: float) -> int:
-        return int((unix + 11644473600) * 1_000_000)        # microseconds since 1601-01-01
+        return int((unix + 11644473600) * 1_000_000)  # microseconds since 1601-01-01
 
     def test_an_expired_firefox_login_gives_way_to_a_valid_cookies_file(self):
         self.firefox(int(time.time()) - 400 * self.DAY)
         with open(cookies_path(), "w") as f:
-            f.write("# Netscape HTTP Cookie File\n" + "".join(
-                TAB.join([".x.com", "TRUE", "/", "TRUE", "1999999999", name, "OWN"]) + "\n" for name in ("auth_token", "ct0")))
+            f.write(
+                "# Netscape HTTP Cookie File\n"
+                + "".join(
+                    TAB.join([".x.com", "TRUE", "/", "TRUE", "1999999999", name, "OWN"]) + "\n"
+                    for name in ("auth_token", "ct0")
+                )
+            )
         m = BrowserCookieManager(self.log, sites.X)
         self.assertTrue(m.ensure_cookies())
         self.assertEqual(m.get_cookie_args(), ["--cookies", cookies_path()])
 
     def test_an_expiry_in_milliseconds_is_read_as_milliseconds(self):
-        self.firefox(int((time.time() - self.DAY) * 1000), schema=16)            # ran out yesterday
+        self.firefox(int((time.time() - self.DAY) * 1000), schema=16)  # ran out yesterday
         self.assertIsNone(BrowserCookieManager(self.log, sites.X).detect_browser())
 
     def test_a_valid_login_in_milliseconds_still_counts(self):
@@ -540,10 +662,14 @@ class TestExpiredLoginsDoNotCount(Base):
 
     def test_an_expired_chromium_login_gives_way_to_a_browser_that_is_logged_in(self):
         cfg = os.path.join(self.home, ".config")
-        make_chromium_cookies(os.path.join(cfg, "google-chrome", "Default", "Network", "Cookies"),
-                              [("auth_token", ".x.com", self.chromium_time(time.time() - 400 * self.DAY))])
-        make_chromium_cookies(os.path.join(cfg, "BraveSoftware", "Brave-Browser", "Default", "Network", "Cookies"),
-                              [("auth_token", ".x.com", self.chromium_time(time.time() + self.DAY))])
+        make_chromium_cookies(
+            os.path.join(cfg, "google-chrome", "Default", "Network", "Cookies"),
+            [("auth_token", ".x.com", self.chromium_time(time.time() - 400 * self.DAY))],
+        )
+        make_chromium_cookies(
+            os.path.join(cfg, "BraveSoftware", "Brave-Browser", "Default", "Network", "Cookies"),
+            [("auth_token", ".x.com", self.chromium_time(time.time() + self.DAY))],
+        )
         self.assertEqual(BrowserCookieManager(self.log, sites.X).detect_browser(), "brave")
 
     def test_the_copy_for_yt_dlp_gives_the_expiry_in_seconds(self):
@@ -552,24 +678,33 @@ class TestExpiredLoginsDoNotCount(Base):
         in_a_year = int(time.time()) + 365 * self.DAY
         for schema, stored in ((15, in_a_year), (16, in_a_year * 1000)):
             with self.subTest(schema=schema):
-                prof = make_firefox_profile(os.path.join(self.base, f"firefox{schema}"), "p.default",
-                                            [("auth_token", "A", ".x.com"), ("ct0", "B", ".x.com")])
+                prof = make_firefox_profile(
+                    os.path.join(self.base, f"firefox{schema}"),
+                    "p.default",
+                    [("auth_token", "A", ".x.com"), ("ct0", "B", ".x.com")],
+                )
                 db = sqlite3.connect(os.path.join(prof, "cookies.sqlite"))
                 db.execute("UPDATE moz_cookies SET expiry = ?", (stored,))
                 db.execute(f"PRAGMA user_version = {schema}")
                 db.commit()
                 db.close()
                 exported = os.path.join(self.base, f"exported{schema}.txt")
-                self.assertTrue(BrowserCookieManager(self.log, sites.X)._export_firefox_cookies(
-                    Path(prof) / "cookies.sqlite", exported))
+                self.assertTrue(
+                    BrowserCookieManager(self.log, sites.X)._export_firefox_cookies(
+                        Path(prof) / "cookies.sqlite", exported
+                    )
+                )
                 with open(exported) as f:
-                    expiries = {fields[5]: int(fields[4]) for fields in (line.split(TAB) for line in f)
-                                if len(fields) == 7}
+                    expiries = {
+                        fields[5]: int(fields[4]) for fields in (line.split(TAB) for line in f) if len(fields) == 7
+                    }
                 self.assertEqual(expiries, {"auth_token": in_a_year, "ct0": in_a_year})
 
     def test_a_session_cookie_of_chromium_counts(self):
-        make_chromium_cookies(os.path.join(self.home, ".config", "google-chrome", "Default", "Network", "Cookies"),
-                              [("auth_token", ".x.com", 0)])
+        make_chromium_cookies(
+            os.path.join(self.home, ".config", "google-chrome", "Default", "Network", "Cookies"),
+            [("auth_token", ".x.com", 0)],
+        )
         self.assertEqual(BrowserCookieManager(self.log, sites.X).detect_browser(), "chrome")
 
 

@@ -369,6 +369,7 @@ InAmber/
 ├── bundled-runtime/    # The bundled Python and Tk, one archive per CPU (see bundled-runtime/README.md)
 ├── tools/              # build-runtime.sh rebuilds those archives; check-secrets.sh and githooks/ keep logins out of Git
 ├── requirements.txt    # Python packages that go into the bundled runtime
+├── pyproject.toml      # Developer tools (Ruff) and their settings; the program itself needs no installation
 ├── .gitignore          # An allow-list: only the listed kinds of file can be added to Git
 ├── tests/              # Offline test suite (backend + GUI), see "Testing"
 ├── docs/               # The screenshots shown in this README (docs/images/)

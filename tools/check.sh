@@ -1,9 +1,10 @@
 #!/bin/sh
-# Developer check: prepare the environment, run the tests, run pyflakes. Usage: sh tools/check.sh [--gui]
+# Developer check: prepare the environment, run the tests, run pyflakes and Ruff (warnings and format).
+# Usage: sh tools/check.sh [--gui]
 # Tests run on a virtual display (xvfb-run); --gui uses the current DISPLAY, so test windows open on it.
 # Last line: "CHECK tests=N skipped=M lint=K -> PASS|FAIL", exit status 0|1. CHECK_TIMEOUT: seconds (default 480).
 # CI: when it is not empty (a merge check or CI service sets it), skipped tests make the result FAIL.
-# Never runs sudo, apt or pip. No "set -e": a failing step still has to reach that last line.
+# Never runs sudo, apt or pip (uv may fetch the locked Ruff into .venv). No "set -e": a failing step still has to reach that last line.
 case "$*" in
     "") gui= ;;
     --gui) gui=1 ;;
@@ -17,6 +18,8 @@ cd "$(dirname "$0")/.." || exit 1
 ARCH=$(uname -m)
 BUNDLE="bundled-runtime/linux-$ARCH.tar.gz"
 RUNTIME=".runtime/$ARCH"
+# -nt is not in the older POSIX test, but dash, bash and busybox's sh all have it.
+# shellcheck disable=SC3013
 unpacked() { [ -f "$RUNTIME/.unpacked" ] && ! [ "$BUNDLE" -nt "$RUNTIME/.unpacked" ]; }
 if ! unpacked; then
     echo "Unpacking $BUNDLE ..."
@@ -69,17 +72,36 @@ fi
 if [ -n "$passed" ]; then tail -n 5 "$log"; else cat "$log"; fi
 if [ "$status" -eq 124 ]; then echo "tests timed out after $limit s"; fi
 
-# A missing pyflakes and a warning both exit 1, so ask for its version first.
+# Lint: pyflakes, and the Ruff version locked in uv.lock with the settings of pyproject.toml. $lint counts the
+# warnings of both, and each file that is not formatted.
+lint=0
+missing=
+add_warnings() {    # prints the report of a linter that failed and counts its warnings
+    printf '%s\n' "$1"
+    found=$(printf '%s\n' "$1" | grep -c -E '^(inamber|tests)/[^:]+:[0-9]+:')    # one such line each
+    [ "$found" -gt 0 ] || found=1    # a failure that names no line (a broken config) still counts
+    lint=$((lint + found))
+}
+# A missing linter and a warning both exit 1, so ask for its version first.
 if ! python3 -m pyflakes --version >/dev/null 2>&1; then
     echo "pyflakes is not available; install it: sudo apt install python3-pyflakes"
-    lint=n/a
-elif report=$(python3 -m pyflakes inamber tests 2>&1); then
-    lint=0
-else
-    printf '%s\n' "$report"
-    lint=$(printf '%s\n' "$report" | grep -c -E '^(inamber|tests)/[^:]+:[0-9]+:')    # one such line each
-    [ "$lint" -gt 0 ] || lint=1    # a failure that names no line still counts
+    missing=1
+elif ! report=$(python3 -m pyflakes inamber tests 2>&1); then
+    add_warnings "$report"
 fi
+if ! uv run --frozen ruff --version >/dev/null 2>&1; then
+    echo "ruff is not available; install uv (https://docs.astral.sh/uv/), then run: uv sync"
+    missing=1
+else
+    if ! report=$(uv run --frozen ruff check --no-cache --output-format concise inamber tests 2>&1); then
+        add_warnings "$report"
+    fi
+    if ! report=$(uv run --frozen ruff format --no-cache --check --output-format concise inamber tests 2>&1); then
+        add_warnings "$report"
+        echo "to format them: uv run ruff format inamber tests"
+    fi
+fi
+if [ -n "$missing" ]; then lint=n/a; fi
 
 if [ "$skipped" -gt 0 ]; then
     echo "Tests were skipped. Likely causes: no display (is xvfb installed?) or no real yt-dlp in the project folder."

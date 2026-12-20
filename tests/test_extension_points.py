@@ -1,12 +1,24 @@
 """The documented extension points (see README "How to extend") really work with data only."""
+
 import unittest
 from unittest import mock
 
-from common import Base, BrowserCookieManager, Config, DownloaderCore, git_ignores, sites
+from common import (
+    Base,
+    BrowserCookieManager,
+    Config,
+    DownloaderCore,
+    git_ignores,
+    sites,
+)
 
 EXAMPLE = sites.Site(
-    name="Example", url_prefixes=("https://example.com/",), cookie_domains=("example.com",),
-    login_cookie="sid", required_cookies=("sid",), probe_url="https://example.com/v/1",
+    name="Example",
+    url_prefixes=("https://example.com/",),
+    cookie_domains=("example.com",),
+    login_cookie="sid",
+    required_cookies=("sid",),
+    probe_url="https://example.com/v/1",
     cookies_name="cookies_example.com.txt",
 )
 
@@ -21,29 +33,32 @@ class TestAddingASite(Base):
         self.assertEqual([name for name, ok in ignored.items() if not ok], [])
 
     def test_every_site_gets_its_own_cookies_file(self):
-        self.assertEqual(sites.X.cookies_name, "cookies.txt")             # documented name, must not change
+        self.assertEqual(sites.X.cookies_name, "cookies.txt")  # documented name, must not change
         names = [s.cookies_name for s in (sites.X, EXAMPLE)]
         self.assertEqual(len(set(names)), len(names))
-        self.assertNotEqual(BrowserCookieManager(self.log, EXAMPLE).cookies_file,
-                            BrowserCookieManager(self.log, sites.X).cookies_file)
+        self.assertNotEqual(
+            BrowserCookieManager(self.log, EXAMPLE).cookies_file, BrowserCookieManager(self.log, sites.X).cookies_file
+        )
 
     def test_url_helpers_pick_up_the_new_site(self):
         with mock.patch.object(sites, "SITES", [sites.X, EXAMPLE]):
             self.assertIs(sites.find_site("https://example.com/v/1"), EXAMPLE)
-            self.assertIs(sites.find_site("https://other.org/"), sites.GENERIC)        # a site not listed
-            self.assertEqual(sites.extract_urls("https://example.com/v/1 https://x.com/a/status/1 https://other.org/"),
-                             ["https://example.com/v/1", "https://x.com/a/status/1", "https://other.org/"])
+            self.assertIs(sites.find_site("https://other.org/"), sites.GENERIC)  # a site not listed
+            self.assertEqual(
+                sites.extract_urls("https://example.com/v/1 https://x.com/a/status/1 https://other.org/"),
+                ["https://example.com/v/1", "https://x.com/a/status/1", "https://other.org/"],
+            )
 
     def test_a_new_site_is_downloaded_with_the_defaults(self):
         self.install_fake_tools()
         mgr = BrowserCookieManager(self.log, EXAMPLE)
-        mgr._cookie_args = []                                              # guest: no browser lookups
+        mgr._cookie_args = []  # guest: no browser lookups
         core = DownloaderCore(self.log, {EXAMPLE.name: mgr})
         with mock.patch.object(sites, "SITES", [sites.X, EXAMPLE]):
             self.assertTrue(core.run("https://example.com/v/1"))
         args = self.calls()[0].split()
-        first = args.index("-f")                                           # not necessarily the first option
-        self.assertEqual(args[first:first + 2], ["-f", Config.FORMAT])
+        first = args.index("-f")  # not necessarily the first option
+        self.assertEqual(args[first : first + 2], ["-f", Config.FORMAT])
         self.assertEqual(args[-3:], ["--no-playlist", "--", "https://example.com/v/1"])
 
 

@@ -6,6 +6,7 @@ It asks the desktop portal (org.freedesktop.portal.FileChooser: the chooser of G
 and without one zenity or kdialog. It writes the folder chosen to its output and exits with 0; 1: nothing was chosen;
 2: there is no chooser to show. Ending it, with its process group, closes the chooser. Standard library only.
 """
+
 import contextlib
 import ctypes
 import os
@@ -25,7 +26,14 @@ BUS = "org.freedesktop.DBus"
 # --- D-Bus: as much of the protocol as the portal needs, which the standard library does not speak ---
 _FIXED = {"y": "B", "b": "I", "n": "h", "q": "H", "i": "i", "u": "I", "x": "q", "t": "Q", "d": "d", "h": "I"}
 _ALIGN = {code: struct.calcsize("<" + form) for code, form in _FIXED.items()} | {
-    "s": 4, "o": 4, "g": 1, "a": 4, "v": 1, "(": 8, "{": 8}
+    "s": 4,
+    "o": 4,
+    "g": 1,
+    "a": 4,
+    "v": 1,
+    "(": 8,
+    "{": 8,
+}
 
 
 def _types(signature: str):
@@ -47,7 +55,7 @@ def _pack(out: bytearray, kind: str, value):
     elif code in "sog":
         data = value.encode("utf-8", "replace")
         out += struct.pack("<B" if code == "g" else "<I", len(data)) + data + b"\0"
-    elif code == "v":                                   # (type, value)
+    elif code == "v":  # (type, value)
         _pack(out, "g", value[0])
         _pack(out, value[0], value[1])
     elif code == "a":
@@ -58,7 +66,7 @@ def _pack(out: bytearray, kind: str, value):
         for item in value:
             _pack(out, kind[1:], item)
         struct.pack_into("<I", out, length_at, len(out) - start)
-    else:                                               # a struct or an entry of a dict
+    else:  # a struct or an entry of a dict
         for part, item in zip(_types(kind[1:-1]), value):
             _pack(out, part, item)
 
@@ -73,7 +81,7 @@ def _unpack(data: bytes, at: int, kind: str, order: str):
         size = "B" if code == "g" else "I"
         length = struct.unpack_from(order + size, data, at)[0]
         at += struct.calcsize(size)
-        return data[at:at + length].decode("utf-8", "replace"), at + length + 1
+        return data[at : at + length].decode("utf-8", "replace"), at + length + 1
     if code == "v":
         inner, at = _unpack(data, at, "g", order)
         return _unpack(data, at, inner, order)
@@ -97,7 +105,7 @@ class Bus:
 
     def __init__(self, address: str):
         self._socket = self._connect(address)
-        self._socket.settimeout(30)             # for the answer to a call; the portal may have to be started first
+        self._socket.settimeout(30)  # for the answer to a call; the portal may have to be started first
         self._input = self._socket.makefile("rb")
         self._serial = 0
         self._signals = []
@@ -146,7 +154,7 @@ class Bus:
         head = self._read(16)
         order = "<" if head[0] == ord("l") else ">"
         body_length, serial, fields_length = struct.unpack_from(order + "III", head, 4)
-        head += self._read((fields_length + 7) // 8 * 8)            # the header is padded to 8 bytes
+        head += self._read((fields_length + 7) // 8 * 8)  # the header is padded to 8 bytes
         fields = dict(_unpack(head, 12, "a(yv)", order)[0])
         body, values, at = self._read(body_length), [], 0
         for part in _types(fields.get(8, "")):
@@ -160,14 +168,15 @@ class Bus:
             raise OSError("the message bus closed the connection")
         return data
 
-    def call(self, path: str, interface: str, member: str, signature: str = "", *arguments,
-             destination: str = PORTAL) -> list:
+    def call(
+        self, path: str, interface: str, member: str, signature: str = "", *arguments, destination: str = PORTAL
+    ) -> list:
         """Calls a method and returns the values it answers with; OSError if it answers with an error."""
         fields = [(1, ("o", path)), (2, ("s", interface)), (3, ("s", member)), (6, ("s", destination))]
         serial = self.send(1, fields, signature, arguments)
         while True:
             message_type, _, fields, values = self.receive()
-            if fields.get(5) == serial:                             # the one it answers
+            if fields.get(5) == serial:  # the one it answers
                 if message_type == 3:
                     raise OSError(f"{member}: {fields.get(4)} {values}")
                 return values
@@ -201,8 +210,14 @@ def toplevel_window(window: int) -> int:
         return 0
     display = ctypes.c_void_p(display)
     root, parent, children, count = ctypes.c_ulong(), ctypes.c_ulong(), ctypes.c_void_p(), ctypes.c_uint()
-    x11.XQueryTree(display, ctypes.c_ulong(window), ctypes.byref(root), ctypes.byref(parent), ctypes.byref(children),
-                   ctypes.byref(count))
+    x11.XQueryTree(
+        display,
+        ctypes.c_ulong(window),
+        ctypes.byref(root),
+        ctypes.byref(parent),
+        ctypes.byref(children),
+        ctypes.byref(count),
+    )
     x11.XFree(children)
     x11.XCloseDisplay(display)
     return parent.value
@@ -213,14 +228,18 @@ def portal_folder(title: str, accept: str, folder: str, window: int) -> str | No
     was; None if the portal cannot be asked for one."""
     with contextlib.closing(Bus(os.environ["DBUS_SESSION_BUS_ADDRESS"])) as bus:
         version = bus.call(PORTAL_PATH, "org.freedesktop.DBus.Properties", "Get", "ss", FILE_CHOOSER, "version")[0]
-        if version < 3:                                 # an old portal would ask for a file
+        if version < 3:  # an old portal would ask for a file
             return None
-        options = [("directory", ("b", True)), ("modal", ("b", True)), ("accept_label", ("s", accept)),
-                   ("current_folder", ("ay", os.fsencode(folder) + b"\0"))]
+        options = [
+            ("directory", ("b", True)),
+            ("modal", ("b", True)),
+            ("accept_label", ("s", accept)),
+            ("current_folder", ("ay", os.fsencode(folder) + b"\0")),
+        ]
         parent = f"x11:{window:x}" if window else ""
         request = bus.call(PORTAL_PATH, FILE_CHOOSER, "OpenFile", "ssa{sv}", parent, title, options)[0]
         status, results = bus.wait_for_signal(request, "Response")
-    if status:                                          # 1: cancelled, 2: closed in another way
+    if status:  # 1: cancelled, 2: closed in another way
         return ""
     address = urlsplit(dict(results)["uris"][0])
     return os.fsdecode(unquote_to_bytes(address.path)) if address.scheme == "file" else ""
@@ -228,15 +247,17 @@ def portal_folder(title: str, accept: str, folder: str, window: int) -> str | No
 
 def program_folder(title: str, folder: str) -> str | None:
     """The same from zenity or kdialog, for a desktop without a portal. None: neither is there, or it failed."""
-    for command in (["zenity", "--file-selection", "--directory", f"--title={title}",
-                     f"--filename={os.path.join(folder, '')}"],
-                    ["kdialog", "--title", title, "--getexistingdirectory", folder]):
+    for command in (
+        ["zenity", "--file-selection", "--directory", f"--title={title}", f"--filename={os.path.join(folder, '')}"],
+        ["kdialog", "--title", title, "--getexistingdirectory", folder],
+    ):
         if not shutil.which(command[0]):
             continue
         # A file, not a pipe: a service the program starts and leaves behind would keep a pipe open for good.
         with tempfile.TemporaryFile() as output:
-            status = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL,
-                                    check=False).returncode
+            status = subprocess.run(
+                command, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL, check=False
+            ).returncode
             if status == 1:
                 return ""
             if status == 0:
@@ -249,7 +270,7 @@ def main(title: str, accept: str, folder: str, tk_window: str) -> int:
     try:
         try:
             chosen = portal_folder(title, accept, folder, toplevel_window(int(tk_window)))
-        except Exception:   # noqa: BLE001 - no bus, no portal, an answer not understood: a program may still work
+        except Exception:  # noqa: BLE001 - no bus, no portal, an answer not understood: a program may still work
             chosen = None
         if chosen is None:
             chosen = program_folder(title, folder)
@@ -257,7 +278,7 @@ def main(title: str, accept: str, folder: str, tk_window: str) -> int:
             return 2
         sys.stdout.buffer.write(os.fsencode(chosen))
         return 0 if chosen else 1
-    except Exception:       # noqa: BLE001 - Python would exit with 1, "nothing chosen": Tk's chooser is to follow
+    except Exception:  # noqa: BLE001 - Python would exit with 1, "nothing chosen": Tk's chooser is to follow
         return 2
 
 

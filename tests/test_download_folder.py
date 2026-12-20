@@ -3,6 +3,7 @@
 Everything here was verified by experiment: the settings page used to accept /etc, /usr/bin, /root or a
 read-only folder with "✓ Auto-saved", and a batch then retried every URL three times (30 URLs: about 5 minutes).
 """
+
 import json
 import os
 import subprocess
@@ -12,8 +13,17 @@ import unittest
 from unittest import mock
 
 from common import (
-    Base, BrowserCookieManager, Config, DownloadThread, DownloaderCore, REAL_YTDLP, SANDBOX, close_app, sites,
+    REAL_YTDLP,
+    SANDBOX,
+    Base,
+    BrowserCookieManager,
+    Config,
+    DownloaderCore,
+    DownloadThread,
+    close_app,
+    sites,
 )
+
 from inamber import file_utils
 
 HAS_DISPLAY = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
@@ -27,7 +37,7 @@ class TestFolderProblem(Base):
 
     @NOT_ROOT
     def test_a_folder_that_cannot_be_written_is_reported(self):
-        for path in ("/usr/bin", "/proc", "/"):                     # not writable for a normal user
+        for path in ("/usr/bin", "/proc", "/"):  # not writable for a normal user
             with self.subTest(path=path):
                 code, detail = file_utils.folder_problem(path)
                 self.assertEqual(code, "write")
@@ -48,8 +58,12 @@ class TestFolderNamesThatYtDlpWouldChange(Base):
 
     def test_variables_spaces_and_bad_encodings_are_reported(self):
         with mock.patch.dict(os.environ, {"XDL_TEST_VAR": "expanded"}):
-            for path in (os.path.join(self.base, "$XDL_TEST_VAR"), os.path.join(self.base, "${XDL_TEST_VAR}-videos"),
-                         os.path.join(self.base, "trailing space "), os.path.join(self.base, os.fsdecode(b"bad-\xa4\xa4"))):
+            for path in (
+                os.path.join(self.base, "$XDL_TEST_VAR"),
+                os.path.join(self.base, "${XDL_TEST_VAR}-videos"),
+                os.path.join(self.base, "trailing space "),
+                os.path.join(self.base, os.fsdecode(b"bad-\xa4\xa4")),
+            ):
                 with self.subTest(path=path):
                     self.assertEqual(file_utils.folder_problem(path)[0], "name")
 
@@ -59,7 +73,15 @@ class TestFolderNamesThatYtDlpWouldChange(Base):
         self.assertIsNone(file_utils.folder_problem(path))
 
     def test_ordinary_unusual_names_are_fine(self):
-        for name in ("with space", "中文 資料夾", "100%(id)s", "back\\slash", "it's \"quoted\"", "emoji-😀", "trailing-dot."):
+        for name in (
+            "with space",
+            "中文 資料夾",
+            "100%(id)s",
+            "back\\slash",
+            'it\'s "quoted"',
+            "emoji-😀",
+            "trailing-dot.",
+        ):
             with self.subTest(name=name):
                 path = os.path.join(self.base, name)
                 os.makedirs(path)
@@ -72,10 +94,13 @@ class TestFolderNamesThatYtDlpWouldChange(Base):
 
     def test_a_typed_path_always_becomes_an_absolute_path_without_nul(self):
         for raw, expected in (
-            ("", self.base), ("  \t ", self.base), (None, self.base), (12345, self.base),   # nothing typed: the project folder
-            ("a\x00b", os.path.join(self.base, "ab")),                                      # a path cannot hold a NUL byte
+            ("", self.base),
+            ("  \t ", self.base),
+            (None, self.base),
+            (12345, self.base),  # nothing typed: the project folder
+            ("a\x00b", os.path.join(self.base, "ab")),  # a path cannot hold a NUL byte
             ("~", os.path.expanduser("~")),
-            ("sub/dir", os.path.join(self.base, "sub", "dir")),                              # relative to the project, not the cwd
+            ("sub/dir", os.path.join(self.base, "sub", "dir")),  # relative to the project, not the cwd
         ):
             with self.subTest(raw=raw):
                 self.assertEqual(Config.resolve_path(raw), expected)
@@ -84,16 +109,40 @@ class TestFolderNamesThatYtDlpWouldChange(Base):
     def test_the_real_yt_dlp_really_does_this(self):
         info = os.path.join(self.base, "info.json")
         with open(info, "w") as f:
-            json.dump({"id": "1", "title": "t", "ext": "mp4", "url": "http://127.0.0.1:9/x.mp4",
-                       "protocol": "http", "_type": "video"}, f)
+            json.dump(
+                {
+                    "id": "1",
+                    "title": "t",
+                    "ext": "mp4",
+                    "url": "http://127.0.0.1:9/x.mp4",
+                    "protocol": "http",
+                    "_type": "video",
+                },
+                f,
+            )
         wanted = os.path.join(self.base, "$XDL_TEST_VAR", "videos")
         env = dict(os.environ, XDL_TEST_VAR="expanded")
-        out = subprocess.run([REAL_YTDLP, "--ignore-config", "--load-info-json", info, "--print", "filename",
-                              "-P", wanted, "-o", "%(id)s.%(ext)s"],
-                             capture_output=True, text=True, env=env, check=True).stdout.strip()
-        self.assertEqual(out, os.path.join(self.base, "expanded", "videos", "1.mp4"))     # not the folder we passed
+        out = subprocess.run(
+            [
+                REAL_YTDLP,
+                "--ignore-config",
+                "--load-info-json",
+                info,
+                "--print",
+                "filename",
+                "-P",
+                wanted,
+                "-o",
+                "%(id)s.%(ext)s",
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=True,
+        ).stdout.strip()
+        self.assertEqual(out, os.path.join(self.base, "expanded", "videos", "1.mp4"))  # not the folder we passed
         with mock.patch.dict(os.environ, {"XDL_TEST_VAR": "expanded"}):
-            self.assertEqual(file_utils.folder_problem(wanted)[0], "name")                  # ... so it is refused
+            self.assertEqual(file_utils.folder_problem(wanted)[0], "name")  # ... so it is refused
 
 
 @NOT_ROOT
@@ -121,9 +170,9 @@ class TestUnusableFolderStopsTheBatch(Base):
     def test_nothing_is_attempted_and_the_urls_come_back(self):
         urls = [f"https://x.com/u/status/{i}?ok" for i in range(1, 6)]
         pending = self.run_batch(urls)
-        self.assertEqual(self.calls(), [])                          # yt-dlp was never started
-        self.assertEqual(pending, urls)                             # ... and the queue is handed back
-        self.assertFalse(os.path.exists(Config.FAILED_FILE))        # not recorded as failures
+        self.assertEqual(self.calls(), [])  # yt-dlp was never started
+        self.assertEqual(pending, urls)  # ... and the queue is handed back
+        self.assertFalse(os.path.exists(Config.FAILED_FILE))  # not recorded as failures
 
     def test_the_log_says_why(self):
         with self.assertLogs("inamber", "ERROR") as logs:
@@ -133,6 +182,7 @@ class TestUnusableFolderStopsTheBatch(Base):
 
 class TestPermissionErrorsAreNotRetried(Base):
     """Retrying cannot make a folder writable (the real yt-dlp messages were captured in an experiment)."""
+
     MESSAGES = (
         "unable to open for writing: [Errno 13] Permission denied: '/usr/bin/x.mp4.part'",
         "unable to open for writing: [Errno 30] Read-only file system: '/mnt/x.mp4.part'",
@@ -147,8 +197,10 @@ class TestPermissionErrorsAreNotRetried(Base):
         for message in self.MESSAGES:
             with self.subTest(message=message):
                 with open(Config.YT_DLP_EXE, "w") as f:
-                    f.write(f"#!/usr/bin/env bash\necho \"$@\" >> \"$(dirname \"$0\")/calls.log\"\n"
-                            f"echo \"ERROR: {message}\" >&2\nexit 1\n# pad {'x' * 2048}\n")
+                    f.write(
+                        f'#!/usr/bin/env bash\necho "$@" >> "$(dirname "$0")/calls.log"\n'
+                        f'echo "ERROR: {message}" >&2\nexit 1\n# pad {"x" * 2048}\n'
+                    )
                 before = len(self.calls())
                 self.assertFalse(core.run("https://x.com/u/status/1"))
                 self.assertEqual(len(self.calls()) - before, 1)
@@ -159,6 +211,7 @@ class TestSettingsPageRejectsUnusableFolders(Base):
     def setUp(self):
         super().setUp()
         from inamber import gui
+
         self.gui = gui
         self.install_fake_tools()
         self.app = gui.App()
@@ -178,6 +231,7 @@ class TestSettingsPageRejectsUnusableFolders(Base):
 
             def show(self):
                 return True
+
         patcher = mock.patch.object(gui, "CustomMessageBox", RecordingBox)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -191,7 +245,7 @@ class TestSettingsPageRejectsUnusableFolders(Base):
                 self.dialog._apply_dir(path)
                 self.assertEqual(Config.DOWNLOAD_DIR, before)
                 self.assertEqual(len(self.shown), 1)
-                self.assertEqual(self.dialog._dir_entry.get(), before)     # the entry shows the folder in use
+                self.assertEqual(self.dialog._dir_entry.get(), before)  # the entry shows the folder in use
 
     def test_a_usable_folder_is_still_accepted(self):
         target = os.path.join(SANDBOX, "usable_folder")
@@ -220,7 +274,7 @@ class TestSettingsPageRejectsUnusableFolders(Base):
         self.assertEqual(Config.DOWNLOAD_DIR, before)
         self.assertEqual(len(self.shown), 1)
         self.assertIn("mojibake-", self.shown[0])
-        self.assertNotIn("\udca4", self.shown[0])                     # shown with replacement characters
+        self.assertNotIn("\udca4", self.shown[0])  # shown with replacement characters
 
     def test_browsing_to_a_folder_with_a_bad_name_explains_it(self):
         bad = os.path.join(os.fsencode(self.base), b"browse-\xa4\xa4\xa4\xe5")
@@ -229,7 +283,7 @@ class TestSettingsPageRejectsUnusableFolders(Base):
         with mock.patch.object(self.gui.filedialog, "askdirectory", return_value=os.fsdecode(bad)):
             self.dialog._on_browse()
         self.assertEqual(Config.DOWNLOAD_DIR, before)
-        self.assertEqual(len(self.shown), 1)                  # the user is told, not left wondering
+        self.assertEqual(len(self.shown), 1)  # the user is told, not left wondering
         self.assertIn("browse-", self.shown[0])
 
     def test_a_new_folder_whose_name_is_refused_is_not_created(self):
@@ -257,6 +311,7 @@ class TestSettingsPageRejectsUnusableFolders(Base):
             for name in self.dialog.tk.splitlist(self.dialog.tk.call("winfo", "children", str(self.dialog))):
                 if "choosedir" in str(name).lower():
                     self.dialog.tk.call("destroy", name)
+
         self.dialog.after(500, close_it)
         before = Config.DOWNLOAD_DIR
         self.dialog._on_browse()
@@ -274,7 +329,7 @@ class TestSettingsPageRejectsUnusableFolders(Base):
         def data(key):
             return tk_.globalgetvar(f"::tk::dialog::file::__tk_choosedir({key})")
 
-        def ok():                           # the first OK opens a folder written in the field, the second returns it
+        def ok():  # the first OK opens a folder written in the field, the second returns it
             if tk_.call("winfo", "exists", data("okBtn")):
                 tk_.call(data("okBtn"), "invoke")
                 self.dialog.after(200, ok)
@@ -287,9 +342,10 @@ class TestSettingsPageRejectsUnusableFolders(Base):
                 tk_.call("event", "generate", entry, f"<{key}>")
             self.dialog.update()
             seen["after typing"] = tk_.call(entry, "get")
-            tk_.call(entry, "delete", 0, "end")                     # what the chooser does when a folder is opened
+            tk_.call(entry, "delete", 0, "end")  # what the chooser does when a folder is opened
             tk_.call(entry, "insert", 0, target)
             ok()
+
         self.dialog.after(300, drive)
         self.dialog._on_browse()
         self.assertEqual(seen["after typing"], seen["at open"])
@@ -299,6 +355,7 @@ class TestSettingsPageRejectsUnusableFolders(Base):
     def test_losing_focus_does_not_create_a_folder(self):
         # Half-typed paths (or an Alt+Tab) used to create an empty folder and save it as the download folder.
         from inamber.translations import t
+
         before = Config.DOWNLOAD_DIR
         target = os.path.join(self.base, "half typed, then Alt+Tab")
         self.dialog._dir_entry.delete(0, "end")
@@ -306,7 +363,7 @@ class TestSettingsPageRejectsUnusableFolders(Base):
         self.dialog._on_focus_out()
         self.assertFalse(os.path.exists(target))
         self.assertEqual(Config.DOWNLOAD_DIR, before)
-        self.assertEqual(self.dialog._dir_entry.get(), target)                 # what was typed is kept
+        self.assertEqual(self.dialog._dir_entry.get(), target)  # what was typed is kept
         self.assertEqual(self.dialog._status_lbl.cget("text"), t("status_folder_pending"))
         self.assertEqual(self.shown, [])
         # Enter is the explicit "create it":
@@ -342,13 +399,13 @@ class TestSettingsPageRejectsUnusableFolders(Base):
         self.app._on_start_download()
         started = self.app._is_downloading
         end = time.time() + 15
-        while self.app._is_downloading and time.time() < end:        # a batch started by mistake runs to its end:
-            self.app.update()                                         # closing during one asks a question, and the
-            time.sleep(0.02)                                          # test would hang there instead of failing
+        while self.app._is_downloading and time.time() < end:  # a batch started by mistake runs to its end:
+            self.app.update()  # closing during one asks a question, and the
+            time.sleep(0.02)  # test would hang there instead of failing
         self.assertFalse(started)
-        self.assertEqual(len(self.shown), 1)                          # the reason, once
+        self.assertEqual(len(self.shown), 1)  # the reason, once
         self.assertEqual(Config.DOWNLOAD_DIR, before)
-        self.assertEqual(len(self.calls()), calls_before)             # yt-dlp never started
+        self.assertEqual(len(self.calls()), calls_before)  # yt-dlp never started
 
     @NOT_ROOT
     def test_a_refused_folder_is_not_replaced_by_the_old_one_in_the_file_manager(self):
@@ -389,8 +446,9 @@ class TestEditingTheFolderField(Base):
     def setUp(self):
         super().setUp()
         from inamber import gui
+
         self.install_fake_tools()
-        patcher = mock.patch.object(gui, "CustomMessageBox")             # a message must fail the test, not wait
+        patcher = mock.patch.object(gui, "CustomMessageBox")  # a message must fail the test, not wait
         self.message_box = patcher.start()
         self.addCleanup(patcher.stop)
         self.app = gui.App()
@@ -429,16 +487,17 @@ class TestEditingTheFolderField(Base):
         self.edit(os.path.join(self.base, "clips 😀🎬"), "BackSpace", "Return")
         self.assertEqual(Config.DOWNLOAD_DIR, os.path.join(self.base, "clips 😀"))
         self.assertEqual(set(os.listdir(self.base)) - before - {"settings.json"}, {"clips 😀"})
-        self.assertEqual(self.field.get(), Config.DOWNLOAD_DIR)                      # Enter typed no line break
+        self.assertEqual(self.field.get(), Config.DOWNLOAD_DIR)  # Enter typed no line break
         self.message_box.assert_not_called()
 
     def test_no_editing_leaves_half_a_character(self):
         import random
+
         rng = random.Random(7)
         keys = ("BackSpace", "Delete", "Left", "Right", "Home", "End", "Shift-Left", "a")
         for path in ("/x/😀😀 clips 🎬", "/影片/𠮷野家😀"):
             for _ in range(30):
-                self.edit(path, *rng.choices(keys, k=12)).encode("utf-8")        # half a character cannot be encoded
+                self.edit(path, *rng.choices(keys, k=12)).encode("utf-8")  # half a character cannot be encoded
 
     # Tk on X11 pastes next to the selected text, not over it, and Ctrl+A only goes to the start: selecting the path
     # and pasting another gave both, glued together, and Enter created that folder.
@@ -457,11 +516,12 @@ class TestEditingTheFolderField(Base):
         # (tkinter names commands after object ids, which Python reuses): in a stress test, a lambda of the next window.
         def timers():
             return len(self.app.tk.splitlist(self.app.tk.call("after", "info")))
+
         dialog = self.app._settings_window
         dialog._show_tab("Advanced")
         without_field = timers()
         dialog._show_tab("General")
-        self.assertEqual(timers(), without_field + 1)                       # the field's own check
+        self.assertEqual(timers(), without_field + 1)  # the field's own check
         dialog._show_tab("About")
         self.assertEqual(timers(), without_field)
         dialog._show_tab("General")
@@ -472,7 +532,8 @@ class TestEditingTheFolderField(Base):
 class TestTemporarilyMissingDownloadFolder(Base):
     """A saved download folder that was missing at startup (USB drive not plugged in) was silently replaced,
     and saving any other setting afterwards erased the user's choice from settings.json for good."""
-    USB = "/media/nobody/USB-DRIVE/Videos"            # never exists
+
+    USB = "/media/nobody/USB-DRIVE/Videos"  # never exists
 
     def write_settings(self, download_dir):
         with open(Config.SETTINGS_FILE, "w", encoding="utf-8") as f:
@@ -485,7 +546,7 @@ class TestTemporarilyMissingDownloadFolder(Base):
     def test_saving_other_settings_keeps_it(self):
         self.write_settings(self.USB)
         Config.load_settings()
-        self.assertEqual(Config.DOWNLOAD_DIR, self.base)      # downloads still go to a folder that exists
+        self.assertEqual(Config.DOWNLOAD_DIR, self.base)  # downloads still go to a folder that exists
         Config.LANGUAGE = "zh_TW"
         self.assertTrue(Config.save_settings())
         self.assertEqual(self.saved_dir(), self.USB)
@@ -495,20 +556,21 @@ class TestTemporarilyMissingDownloadFolder(Base):
         self.write_settings(usb)
         Config.load_settings()
         self.assertEqual(Config.DOWNLOAD_DIR, self.base)
-        os.makedirs(usb)                                      # the drive is plugged in; next start:
+        os.makedirs(usb)  # the drive is plugged in; next start:
         Config.load_settings()
         self.assertEqual(Config.DOWNLOAD_DIR, usb)
         self.assertIsNone(Config.MISSING_DOWNLOAD_DIR)
 
     def test_an_invalid_value_is_not_kept(self):
-        self.write_settings("/dev/null")                      # exists, but is not a folder
+        self.write_settings("/dev/null")  # exists, but is not a folder
         Config.load_settings()
         Config.save_settings()
-        self.assertEqual(self.saved_dir(), "")                # the project folder, the default
+        self.assertEqual(self.saved_dir(), "")  # the project folder, the default
 
     @unittest.skipUnless(HAS_DISPLAY, "needs a display")
     def test_the_app_warns_and_an_explicit_choice_replaces_it(self):
         from inamber import gui
+
         self.write_settings(self.USB)
         self.install_fake_tools()
         with self.assertLogs("inamber", "WARNING") as logs:
@@ -531,6 +593,7 @@ class TestChosenFolderIsTakenExactly(Base):
     def setUp(self):
         super().setUp()
         from inamber import gui
+
         self.gui = gui
         self.install_fake_tools()
         self.app = gui.App()
@@ -539,19 +602,22 @@ class TestChosenFolderIsTakenExactly(Base):
         self.dialog = self.app._settings_window
 
     def browse(self, folder):
-        with mock.patch.object(self.gui.filedialog, "askdirectory", return_value=folder), \
-                mock.patch.object(self.gui, "CustomMessageBox") as box:
+        with (
+            mock.patch.object(self.gui.filedialog, "askdirectory", return_value=folder),
+            mock.patch.object(self.gui, "CustomMessageBox") as box,
+        ):
             self.dialog._on_browse()
         return box
 
     def test_a_folder_whose_name_ends_with_a_space_is_refused_not_replaced(self):
         from inamber.translations import t
+
         chosen = os.path.join(self.base, "videos ")
         os.mkdir(chosen)
         before = Config.DOWNLOAD_DIR
         box = self.browse(chosen)
         self.assertEqual(Config.DOWNLOAD_DIR, before)
-        self.assertFalse(os.path.exists(os.path.join(self.base, "videos")))       # no look-alike was made up
+        self.assertFalse(os.path.exists(os.path.join(self.base, "videos")))  # no look-alike was made up
         self.assertEqual(box.call_args.args[2], t("msg_dir_bad_name", path=chosen))
 
     def test_an_ordinary_chosen_folder_is_still_used(self):

@@ -9,6 +9,7 @@ Importing this module:
 Every test additionally runs in its own temp "base" directory (see Base.setUp), so the real
 project files (download_queue.txt, cookies.txt, logs, yt-dlp, ffmpeg, ...) are never touched.
 """
+
 import atexit
 import logging
 import os
@@ -40,15 +41,32 @@ from inamber.cookies import BrowserCookieManager
 from inamber.dependencies import EnvManager
 from inamber.downloader import DownloaderCore, DownloadThread
 from inamber.system import (
-    LockManager, ProcessManager, QueueManager, ShutdownRequested,
-    atomic_write_lines, merge_unique, read_lines, setup_logger,
+    LockManager,
+    ProcessManager,
+    QueueManager,
+    ShutdownRequested,
+    atomic_write_lines,
+    merge_unique,
+    read_lines,
+    setup_logger,
 )
 
 # Intentional re-exports for the test modules: pyflakes ignores noqa comments but counts names listed here as used.
 __all__ = [
-    "BrowserCookieManager", "Config", "DownloadThread", "DownloaderCore", "EnvManager", "LockManager",
-    "ProcessManager", "QueueManager", "ShutdownRequested",
-    "atomic_write_lines", "merge_unique", "read_lines", "setup_logger", "sites",
+    "BrowserCookieManager",
+    "Config",
+    "DownloadThread",
+    "DownloaderCore",
+    "EnvManager",
+    "LockManager",
+    "ProcessManager",
+    "QueueManager",
+    "ShutdownRequested",
+    "atomic_write_lines",
+    "merge_unique",
+    "read_lines",
+    "setup_logger",
+    "sites",
 ]
 
 # Without any handler Python prints WARNING+ records to stderr; those are expected here.
@@ -56,7 +74,8 @@ logging.getLogger("inamber").addHandler(logging.NullHandler())
 
 REAL_YTDLP = os.path.join(PROJECT, "yt-dlp")
 
-FAKE_YTDLP = textwrap.dedent("""\
+FAKE_YTDLP = (
+    textwrap.dedent("""\
     #!/usr/bin/env bash
     # Fake yt-dlp: behaviour is selected by a word in the URL.
     echo "$@" >> "$(dirname "$0")/calls.log"
@@ -68,7 +87,11 @@ FAKE_YTDLP = textwrap.dedent("""\
       *slow*)     sleep 30; exit 0 ;;
       *)          exit 0 ;;
     esac
-    """) + "# padding " + "x" * 2048 + "\n"   # > 1 KiB so EnvManager treats it as a real binary
+    """)
+    + "# padding "
+    + "x" * 2048
+    + "\n"
+)  # > 1 KiB so EnvManager treats it as a real binary
 
 # `dns` hosts fail like a dead network, `gone` hosts like a deleted tweet, `slow` hosts never finish in time.
 BY_HOST = """\
@@ -103,16 +126,16 @@ def point_config_to(base):
     Config.FFMPEG_ARCHIVE = os.path.join(base, "_ffmpeg_temp.tar.xz")
     Config.DENO_EXE = os.path.join(base, "deno")
     Config.DENO_ARCHIVE = os.path.join(base, "_deno_temp.zip")
-    Config.YT_DLP_URL = "http://127.0.0.1:9/yt-dlp"        # unreachable -> fast failure
+    Config.YT_DLP_URL = "http://127.0.0.1:9/yt-dlp"  # unreachable -> fast failure
     Config.FFMPEG_URL = "http://127.0.0.1:9/ffmpeg.tar.xz"
     Config.DENO_URL = "http://127.0.0.1:9/deno.zip"
     Config.HTTP_TIMEOUT = 3
     Config.MAX_RETRIES = 3
     Config.MERGE_FORMAT = "mp4"
     Config.LANGUAGE = "en"
-    Config.STYLE = "dark"           # the default would ask the desktop the tests run on
+    Config.STYLE = "dark"  # the default would ask the desktop the tests run on
     Config.OTHER_SITES_BROWSER = ""
-    Config.CHOOSER_SCRIPT = ""      # the chooser of the desktop would open a window of the machine the tests run on
+    Config.CHOOSER_SCRIPT = ""  # the chooser of the desktop would open a window of the machine the tests run on
 
 
 def cookies_path():
@@ -126,8 +149,9 @@ def git_ignores(path: str) -> bool | None:
     None when this is not a git checkout (e.g. a release tarball) or git is missing.
     """
     try:
-        inside = subprocess.run(["git", "-C", PROJECT, "rev-parse", "--is-inside-work-tree"],
-                                capture_output=True, text=True, check=False)
+        inside = subprocess.run(
+            ["git", "-C", PROJECT, "rev-parse", "--is-inside-work-tree"], capture_output=True, text=True, check=False
+        )
     except OSError:
         return None
     if inside.returncode != 0:
@@ -150,7 +174,7 @@ def process_alive(pid):
     250 kills although the process was gone.
     """
     try:
-        with open(f"/proc/{pid}/stat", errors="replace") as f:      # the process name in it need not be UTF-8
+        with open(f"/proc/{pid}/stat", errors="replace") as f:  # the process name in it need not be UTF-8
             return f.read().rsplit(")", 1)[1].split()[0] not in ("Z", "X", "x")
     except (FileNotFoundError, ProcessLookupError):
         return False
@@ -222,13 +246,18 @@ def make_firefox_profile(root, name, cookies):
     prof = os.path.join(root, name)
     os.makedirs(prof, exist_ok=True)
     db = sqlite3.connect(os.path.join(prof, "cookies.sqlite"))
-    db.execute("CREATE TABLE moz_cookies (id INTEGER PRIMARY KEY, originAttributes TEXT NOT NULL DEFAULT '', "
-               "name TEXT, value TEXT, host TEXT, path TEXT, expiry INTEGER, lastAccessed INTEGER, "
-               "creationTime INTEGER, isSecure INTEGER, isHttpOnly INTEGER, inBrowserElement INTEGER DEFAULT 0, "
-               "sameSite INTEGER DEFAULT 0, schemeMap INTEGER DEFAULT 0)")
+    db.execute(
+        "CREATE TABLE moz_cookies (id INTEGER PRIMARY KEY, originAttributes TEXT NOT NULL DEFAULT '', "
+        "name TEXT, value TEXT, host TEXT, path TEXT, expiry INTEGER, lastAccessed INTEGER, "
+        "creationTime INTEGER, isSecure INTEGER, isHttpOnly INTEGER, inBrowserElement INTEGER DEFAULT 0, "
+        "sameSite INTEGER DEFAULT 0, schemeMap INTEGER DEFAULT 0)"
+    )
     for n, v, h in cookies:
-        db.execute("INSERT INTO moz_cookies (name,value,host,path,expiry,isSecure,isHttpOnly) "
-                   "VALUES (?,?,?,'/',9999999999,1,1)", (n, v, h))
+        db.execute(
+            "INSERT INTO moz_cookies (name,value,host,path,expiry,isSecure,isHttpOnly) "
+            "VALUES (?,?,?,'/',9999999999,1,1)",
+            (n, v, h),
+        )
     db.commit()
     db.close()
     return prof
@@ -241,8 +270,10 @@ def make_chromium_cookies(path, cookies):
     """
     os.makedirs(os.path.dirname(path), exist_ok=True)
     db = sqlite3.connect(path)
-    db.execute("CREATE TABLE cookies (host_key TEXT, name TEXT, encrypted_value BLOB, path TEXT, "
-               "expires_utc INTEGER NOT NULL DEFAULT 0)")
+    db.execute(
+        "CREATE TABLE cookies (host_key TEXT, name TEXT, encrypted_value BLOB, path TEXT, "
+        "expires_utc INTEGER NOT NULL DEFAULT 0)"
+    )
     for n, h, *expires in cookies:
         db.execute("INSERT INTO cookies VALUES (?,?,x'00','/',?)", (h, n, expires[0] if expires else 0))
     db.commit()

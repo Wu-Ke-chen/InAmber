@@ -3,6 +3,7 @@ The settings: the Settings window (SettingsDialog) and Config persistence in set
 The first two classes run every feature repeatedly across edge cases, rapid switches and corrupted inputs; the
 others cover a save that fails and the temp files a killed save leaves behind.
 """
+
 import json
 import logging
 import os
@@ -18,7 +19,15 @@ import uuid
 from unittest import mock
 
 from common import (
-    Base, Config, PROJECT, SANDBOX, close_app, force_close_app, install_fake_tools, point_config_to, read_calls,
+    PROJECT,
+    SANDBOX,
+    Base,
+    Config,
+    close_app,
+    force_close_app,
+    install_fake_tools,
+    point_config_to,
+    read_calls,
     reset_shutdown,
 )
 
@@ -96,16 +105,16 @@ class TestSettingsBackendReliability(unittest.TestCase):
     def test_corruption_and_edge_case_inputs(self):
         """Verify load_settings never crashes on any malformed or boundary inputs."""
         bad_payloads = [
-            "",                                  # empty file
-            "{",                                 # broken JSON
-            "null",                              # null
-            "[]",                                # array instead of dict
-            "12345",                             # integer
+            "",  # empty file
+            "{",  # broken JSON
+            "null",  # null
+            "[]",  # array instead of dict
+            "12345",  # integer
             json.dumps({"download_dir": None, "max_retries": None, "merge_format": None, "language": None}),
             json.dumps({"download_dir": 12345, "max_retries": "3", "merge_format": 456, "language": ["en"]}),
-            json.dumps({"max_retries": True}),   # bool is an instance of int in Python
+            json.dumps({"max_retries": True}),  # bool is an instance of int in Python
             json.dumps({"max_retries": False}),
-            json.dumps({"max_retries": 0}),      # the lowest valid value is 1
+            json.dumps({"max_retries": 0}),  # the lowest valid value is 1
             json.dumps({"max_retries": -5}),
             json.dumps({"max_retries": 100}),
             json.dumps({"merge_format": "avi"}),
@@ -137,9 +146,9 @@ class TestSettingsBackendReliability(unittest.TestCase):
         """Not every unusable file ends in a JSONDecodeError. load_settings() names the errors it takes, so each of
         these, which is none of the obvious ones, must be among them."""
         payloads = {
-            "nested deeper than the stack": b"[" * 60000,                       # RecursionError, under the 64 KiB limit
-            "not UTF-8": b"\xff\xfe{}",                                         # UnicodeDecodeError
-            "an integer of 5000 digits": b'{"max_retries": ' + b"9" * 5000 + b"}",              # ValueError
+            "nested deeper than the stack": b"[" * 60000,  # RecursionError, under the 64 KiB limit
+            "not UTF-8": b"\xff\xfe{}",  # UnicodeDecodeError
+            "an integer of 5000 digits": b'{"max_retries": ' + b"9" * 5000 + b"}",  # ValueError
             # UnicodeEncodeError, from expanduser() looking up the user name
             "a user name that cannot be looked up": json.dumps({"download_dir": "~\ud800x"}).encode("ascii"),
         }
@@ -205,8 +214,9 @@ class TestTheBrowserForOtherSites(unittest.TestCase):
                 self.assertEqual(json.load(f)["other_sites_browser"], saved)
 
         app._is_downloading = True
-        with mock.patch("inamber.gui.CustomMessageBox.show", autospec=True,
-                        side_effect=lambda s: (s.destroy(), True)[1]) as m_box:
+        with mock.patch(
+            "inamber.gui.CustomMessageBox.show", autospec=True, side_effect=lambda s: (s.destroy(), True)[1]
+        ) as m_box:
             dlg._browser_opt.set("Off")
             dlg._on_other_sites_browser_change("Off")
             self.assertTrue(m_box.called)
@@ -241,10 +251,16 @@ class TestInterfaceStyle(unittest.TestCase):
 
     @unittest.skipUnless(HAS_DISPLAY, "no display available")
     def test_only_the_default_asks_the_desktop(self):
-        for style, desktop_is_light, look in (("default", True, "light"), ("default", False, "dark"),
-                                              ("light", False, "light"), ("dark", True, "dark")):
-            with self.subTest(style=style, desktop_is_light=desktop_is_light), \
-                    mock.patch.object(gui, "desktop_prefers_light", return_value=desktop_is_light) as ask:
+        for style, desktop_is_light, look in (
+            ("default", True, "light"),
+            ("default", False, "dark"),
+            ("light", False, "light"),
+            ("dark", True, "dark"),
+        ):
+            with (
+                self.subTest(style=style, desktop_is_light=desktop_is_light),
+                mock.patch.object(gui, "desktop_prefers_light", return_value=desktop_is_light) as ask,
+            ):
                 Config.STYLE = style
                 self.assertEqual(gui.appearance_mode(), look)
                 self.assertEqual(ask.called, style == "default")
@@ -259,20 +275,32 @@ class TestInterfaceStyle(unittest.TestCase):
         pump(app, timeout=0.2)
         dlg, theme = app._settings_window, gui.Theme
         switch, language = dlg._style_switch, dlg._lang_opt.master
-        self.assertEqual([getattr(switch, f"winfo_{what}")() for what in ("rootx", "width", "height")],
-                         [getattr(language, f"winfo_{what}")() for what in ("rootx", "width", "height")])
+        self.assertEqual(
+            [getattr(switch, f"winfo_{what}")() for what in ("rootx", "width", "height")],
+            [getattr(language, f"winfo_{what}")() for what in ("rootx", "width", "height")],
+        )
         for style, n in (("light", 0), ("dark", 1), ("light", 0)):
             with self.subTest(style=style):
                 switch._fields[style][1].event_generate("<Button-1>")
                 pump(app, timeout=0.1)
                 self.assertEqual((Config.STYLE, gui.ctk.get_appearance_mode().lower()), (style, style))
                 self.assertEqual(
-                    [s for s, (field, _) in switch._fields.items() if field.cget("fg_color") == theme.HOVER], [style])
+                    [s for s, (field, _) in switch._fields.items() if field.cget("fg_color") == theme.HOVER], [style]
+                )
                 # What CustomTkinter does not recolour by itself: the selection, and the lines of the log by level.
                 for box in (app._listbox, dlg._dir_entry, *app._gui_handler.textboxes):
-                    self.assertEqual([box._textbox.cget(option) for option in (
-                        "background", "selectbackground", "inactiveselectbackground", "selectforeground")],
-                        [theme.BOX_BG[n], theme.SELECTION[n], theme.SELECTION[n], theme.TEXT[n]])
+                    self.assertEqual(
+                        [
+                            box._textbox.cget(option)
+                            for option in (
+                                "background",
+                                "selectbackground",
+                                "inactiveselectbackground",
+                                "selectforeground",
+                            )
+                        ],
+                        [theme.BOX_BG[n], theme.SELECTION[n], theme.SELECTION[n], theme.TEXT[n]],
+                    )
                 for box in app._gui_handler.textboxes:
                     self.assertEqual(box.tag_cget("ERROR", "foreground"), theme.ERROR[n])
         app._on_closing(confirm=False)
@@ -314,8 +342,13 @@ class OpenSettings(unittest.TestCase):
 class TestTheListOfAnOptionMenu(OpenSettings):
     """It was a tk.Menu, a window of its own with square corners. Now it is a box in the Settings window, as round as
     everything else there, and does what the menu did."""
-    MENUS = (("General", "_lang_opt"), ("Advanced", "_retry_opt"), ("Advanced", "_fmt_opt"),
-             ("Advanced", "_browser_opt"))
+
+    MENUS = (
+        ("General", "_lang_opt"),
+        ("Advanced", "_retry_opt"),
+        ("Advanced", "_fmt_opt"),
+        ("Advanced", "_browser_opt"),
+    )
 
     def open(self, name, tab="Advanced"):
         """A click on the option menu *name*; returns it and its list, which has the keyboard."""
@@ -340,12 +373,14 @@ class TestTheListOfAnOptionMenu(OpenSettings):
                 menu, popup = self.open(name, tab)
                 self.assert_round_and_inside_the_window(popup)
                 self.assertEqual([row.cget("text") for row in popup._rows], menu.cget("values"))
-                self.assertEqual([row.cget("fg_color") == gui.Theme.HOVER for row in popup._rows],
-                                 [value == menu.get() for value in menu.cget("values")])         # the one in use
+                self.assertEqual(
+                    [row.cget("fg_color") == gui.Theme.HOVER for row in popup._rows],
+                    [value == menu.get() for value in menu.cget("values")],
+                )  # the one in use
                 box = menu.master
                 self.assertEqual((popup.winfo_rootx(), popup.winfo_width()), (box.winfo_rootx(), box.winfo_width()))
-                self.assertEqual(popup.winfo_rooty(), box.winfo_rooty() + box.winfo_height() + 4)      # below it
-                self.assertFalse(menu._dropdown_menu.winfo_viewable())                  # CustomTkinter's square one
+                self.assertEqual(popup.winfo_rooty(), box.winfo_rooty() + box.winfo_height() + 4)  # below it
+                self.assertFalse(menu._dropdown_menu.winfo_viewable())  # CustomTkinter's square one
                 self.press("Escape")
                 self.assertEqual(self.popups(), [])
 
@@ -378,20 +413,20 @@ class TestTheListOfAnOptionMenu(OpenSettings):
                     box = menu.master
                     self.assertEqual(popup.winfo_rooty(), box.winfo_rooty() + box.winfo_height() + 4)
                     self.assert_round_and_inside_the_window(popup)
-                    self.assertEqual(popup.winfo_height(), 26 * len(menu.cget("values")) + 6)       # every row
+                    self.assertEqual(popup.winfo_height(), 26 * len(menu.cget("values")) + 6)  # every row
                     if height == 680:
                         self.assertEqual(canvas.canvasy(0), before[0])
                     elif name == "_browser_opt":
                         self.assertGreater(canvas.canvasy(0), before[0])
                     self.press("Escape")
                     pump(self.app, timeout=0.05)
-                    self.assertEqual((canvas.canvasy(0), page.winfo_height()), before)    # the page is back
+                    self.assertEqual((canvas.canvasy(0), page.winfo_height()), before)  # the page is back
                     self.assertEqual(page.grid_slaves(row=1), [])
         errors = []
         with mock.patch.object(gui.App, "report_callback_exception", lambda app, *error: errors.append(error)):
             self.scroll_down("Advanced")
             self.open("_browser_opt")
-            self.dlg._on_close()                                    # with the page scrolled and the list open
+            self.dlg._on_close()  # with the page scrolled and the list open
             pump(self.app, timeout=0.05)
         self.assertEqual(errors, [])
 
@@ -399,7 +434,7 @@ class TestTheListOfAnOptionMenu(OpenSettings):
         """Scrolled into view, a list can come up under the pointer: letting go of the button must not choose."""
         self.resize(440)
         self.scroll_down("Advanced")
-        _, popup = self.open("_browser_opt")                        # where its fourth row comes up
+        _, popup = self.open("_browser_opt")  # where its fourth row comes up
         x, y = popup._rows[3].winfo_rootx() + 5, popup._rows[3].winfo_rooty() + 5
         self.press("Escape")
         pump(self.app, timeout=0.05)
@@ -410,7 +445,7 @@ class TestTheListOfAnOptionMenu(OpenSettings):
         row.event_generate("<ButtonRelease-1>", x=5, y=5, rootx=x, rooty=y)
         pump(self.app, timeout=0.05)
         self.assertEqual((self.popups(), menu.get()), ([popup], "Off"))
-        row.event_generate("<ButtonRelease-1>", x=25, y=5, rootx=x + 20, rooty=y)       # the pointer has moved since
+        row.event_generate("<ButtonRelease-1>", x=25, y=5, rootx=x + 20, rooty=y)  # the pointer has moved since
         pump(self.app, timeout=0.05)
         self.assertEqual((self.popups(), menu.get()), ([], "chromium"))
 
@@ -425,17 +460,21 @@ class TestTheListOfAnOptionMenu(OpenSettings):
         def drag_from_the_last_row_to_the_second(popup):
             last, second = popup._rows[-1]._label, popup._rows[1]
             last.event_generate("<Button-1>", x=2, y=2)
-            for event in ("<B1-Motion>", "<ButtonRelease-1>"):          # all of them go to the row that was pressed
+            for event in ("<B1-Motion>", "<ButtonRelease-1>"):  # all of them go to the row that was pressed
                 last.event_generate(event, x=2, y=second.winfo_rooty() - last.winfo_rooty() + 5)
-        for take, value in ((up_up_return, "1"), (click_the_last_row, "5"),
-                            (drag_from_the_last_row_to_the_second, "2")):
+
+        for take, value in (
+            (up_up_return, "1"),
+            (click_the_last_row, "5"),
+            (drag_from_the_last_row_to_the_second, "2"),
+        ):
             with self.subTest(take.__name__):
                 menu, popup = self.open("_retry_opt")
                 take(popup)
                 pump(self.app, timeout=0.05)
                 self.assertEqual((menu.get(), str(Config.MAX_RETRIES)), (value, value))
                 self.assertEqual(self.popups(), [])
-        _, popup = self.open("_lang_opt", "General")                    # the command builds the page anew
+        _, popup = self.open("_lang_opt", "General")  # the command builds the page anew
         self.press("Down", "Return")
         self.assertEqual((Config.LANGUAGE, self.dlg._lang_opt.get(), self.popups()), ("zh_TW", "繁體中文", []))
 
@@ -449,7 +488,7 @@ class TestTheListOfAnOptionMenu(OpenSettings):
         """Closed as soon as the button went down, the release went to what was under the pointer: the other page."""
         self.open("_retry_opt")
         button = self.dlg._nav_buttons["About"]
-        button._on_enter()                                              # the pointer is there
+        button._on_enter()  # the pointer is there
         for event in ("<Button-1>", "<ButtonRelease-1>"):
             button._canvas.event_generate(event, x=3, y=3)
             pump(self.app, timeout=0.05)
@@ -474,7 +513,7 @@ class TestTheListOfAnOptionMenu(OpenSettings):
         popup, box = gui.Popup(self.app), self.app._listbox
         gui.ctk.CTkLabel(popup, text="", width=11, height=11).pack()
         popup.show(box.winfo_width() - 5, box.winfo_height() - 5, box)
-        self.assertEqual([popup.winfo_width() % 2, popup.winfo_height() % 2], [0, 0])   # see Popup.needed_size()
+        self.assertEqual([popup.winfo_width() % 2, popup.winfo_height() % 2], [0, 0])  # see Popup.needed_size()
         self.assertEqual(popup.cget("background_corner_colors"), [gui.Theme.BOX_BG] + [gui.Theme.BG] * 3)
 
 
@@ -484,46 +523,54 @@ class TestTheGeneralPage(OpenSettings):
 
     def test_its_labels(self):
         for language, labels in (
-                ("繁體中文", ["一般", "儲存", "儲存位置", "✓ 已自動儲存", "介面", "介面語言", "介面風格"]),
-                ("English", ["General", "Storage", "Save Location", "✓ Auto-saved", "Interface", "Language",
-                             "Appearance"])):
+            ("繁體中文", ["一般", "儲存", "儲存位置", "✓ 已自動儲存", "介面", "介面語言", "介面風格"]),
+            ("English", ["General", "Storage", "Save Location", "✓ Auto-saved", "Interface", "Language", "Appearance"]),
+        ):
             with self.subTest(language):
                 self.dlg._on_language_change(language)
                 self.assertEqual(self.labels(self.dlg._content_container), labels)
-                self.dlg._apply_dir(tempfile.mkdtemp(dir=self.base))            # nor does it say more after a change
+                self.dlg._apply_dir(tempfile.mkdtemp(dir=self.base))  # nor does it say more after a change
                 self.assertEqual(self.labels(self.dlg._content_container), labels)
 
     def test_the_storage_buttons_are_one_size_and_their_text_is_level_with_the_title(self):
-        def line(part):                                 # where the letters stand
+        def line(part):  # where the letters stand
             ascent = gui.font_info(part, "metrics", "-ascent")
             return part.winfo_rooty() + part.winfo_pixels(part.cget("borderwidth")) + ascent
+
         for language in ("繁體中文", "English"):
             with self.subTest(language):
                 self.dlg._on_language_change(language)
                 pump(self.app, timeout=0.05)
-                title, = [w for w in self.walk(self.dlg._content_container) if isinstance(w, gui.ctk.CTkLabel)
-                          and w.cget("text") == gui.t("label_download_dir")]
+                (title,) = [
+                    w
+                    for w in self.walk(self.dlg._content_container)
+                    if isinstance(w, gui.ctk.CTkLabel) and w.cget("text") == gui.t("label_download_dir")
+                ]
                 buttons = [w for w in self.walk(self.dlg._content_container) if isinstance(w, gui.ctk.CTkButton)]
-                self.assertEqual([b.cget("text") for b in buttons],
-                                 [gui.t("btn_browse"), gui.t("btn_open"), gui.t("btn_default")])
+                self.assertEqual(
+                    [b.cget("text") for b in buttons], [gui.t("btn_browse"), gui.t("btn_open"), gui.t("btn_default")]
+                )
                 self.assertEqual({(b.winfo_width(), b.winfo_height()) for b in buttons}, {(72, 30)})
                 self.assertEqual({line(b._text_label) for b in buttons}, {line(title._label)})
 
     def test_the_titles_of_the_interface_settings_are_level_with_their_controls(self):
-        def line(part, row):                            # where the letters stand, from the top of their row
+        def line(part, row):  # where the letters stand, from the top of their row
             ascent = gui.font_info(part, "metrics", "-ascent")
             return part.winfo_rooty() - row.winfo_rooty() + part.winfo_pixels(part.cget("borderwidth")) + ascent
+
         for language in ("繁體中文", "English"):
             with self.subTest(language):
                 self.dlg._on_language_change(language)
                 pump(self.app, timeout=0.05)
                 labels = [w for w in self.walk(self.dlg._content_container) if isinstance(w, gui.ctk.CTkLabel)]
-                (of_language,), (of_style,) = ([w for w in labels if w.cget("text") == gui.t(key)]
-                                               for key in ("label_language", "label_style"))
+                (of_language,), (of_style,) = (
+                    [w for w in labels if w.cget("text") == gui.t(key)] for key in ("label_language", "label_style")
+                )
                 language_row, style_row = of_language.master.master, of_style.master.master
                 value = line(self.dlg._lang_opt._text_label, language_row)
-                self.assertEqual((line(of_language._label, language_row), line(of_style._label, style_row)),
-                                 (value, value))        # the icons of the styles: their title moves alike
+                self.assertEqual(
+                    (line(of_language._label, language_row), line(of_style._label, style_row)), (value, value)
+                )  # the icons of the styles: their title moves alike
                 self.assertEqual(language_row.winfo_height(), style_row.winfo_height())
 
     def labels(self, widget):
@@ -531,7 +578,10 @@ class TestTheGeneralPage(OpenSettings):
         return own + [text for child in widget.winfo_children() for text in self.labels(child)]
 
     def test_the_names_of_the_styles_come_up_under_the_pointer(self):
-        for language, names in (("繁體中文", ("系統預設", "淺色", "深色")), ("English", ("System Default", "Light", "Dark"))):
+        for language, names in (
+            ("繁體中文", ("系統預設", "淺色", "深色")),
+            ("English", ("System Default", "Light", "Dark")),
+        ):
             self.dlg._on_language_change(language)
             pump(self.app, timeout=0.05)
             switch = self.dlg._style_switch
@@ -539,12 +589,12 @@ class TestTheGeneralPage(OpenSettings):
                 with self.subTest(name):
                     field, icon = switch._fields[style]
                     icon.event_generate("<Enter>")
-                    self.assertTrue(pump(self.app, lambda style=style: switch._tip_style == style))
-                    tip, = self.popups()                                # the one before it is gone
+                    self.assertTrue(pump(self.app, lambda switch=switch, style=style: switch._tip_style == style))
+                    (tip,) = self.popups()  # the one before it is gone
                     self.assertEqual(self.labels(tip), [name])
                     self.assert_round_and_inside_the_window(tip)
                     self.assertLessEqual(tip.winfo_rooty() + tip.winfo_height(), switch.winfo_rooty())
-                    icon.event_generate("<Leave>")                      # to the field around the icon: it stays
+                    icon.event_generate("<Leave>")  # to the field around the icon: it stays
                     field._canvas.event_generate("<Enter>")
                     pump(self.app, timeout=0.05)
                     self.assertEqual(self.popups(), [tip])
@@ -552,7 +602,7 @@ class TestTheGeneralPage(OpenSettings):
             self.assertTrue(pump(self.app, lambda: not self.popups()))
 
     def test_no_name_is_left_over_or_comes_late(self):
-        for shown in (True, False):                                     # before and after the name came up
+        for shown in (True, False):  # before and after the name came up
             with self.subTest(shown=shown):
                 self.dlg._show_tab("General")
                 switch = self.dlg._style_switch
@@ -562,21 +612,23 @@ class TestTheGeneralPage(OpenSettings):
                 self.dlg._show_tab("About")
                 pump(self.app, timeout=switch._TIP_DELAY / 1000 + 0.1)
                 self.assertEqual(self.popups(), [])
-                self.assertNotIn(switch, switch.master.children.values())       # tkinter has let go of it
+                self.assertNotIn(switch, switch.master.children.values())  # tkinter has let go of it
 
 
 @unittest.skipUnless(HAS_DISPLAY, "no display available")
 class TestTheAdvancedAndAboutPages(OpenSettings):
     """Settings → Advanced and About: explanations beside menus, values beside titles."""
+
     NOTES = ("desc_max_retries", "desc_container_format", "desc_other_sites_browser")
 
     def rows(self):
         return [w for w in self.walk(self.dlg._content_container) if hasattr(w, "title_label")]
 
     def test_the_values_of_about_are_on_the_line_of_their_titles(self):
-        def line(part):                                 # where the letters stand
+        def line(part):  # where the letters stand
             ascent = gui.font_info(part, "metrics", "-ascent")
             return part.winfo_rooty() + part.winfo_pixels(part.cget("borderwidth")) + ascent
+
         for language in ("繁體中文", "English"):
             with self.subTest(language):
                 self.dlg._on_language_change(language)
@@ -584,7 +636,7 @@ class TestTheAdvancedAndAboutPages(OpenSettings):
                 pump(self.app, timeout=0.05)
                 self.assertEqual(len(self.rows()), 4)
                 for row in self.rows():
-                    value, = row.grid_slaves(row=0, column=1)
+                    (value,) = row.grid_slaves(row=0, column=1)
                     self.assertEqual(line(value._label), line(row.title_label._label))
 
     def test_no_explanation_is_cut_off_in_a_narrow_window(self):
@@ -592,18 +644,18 @@ class TestTheAdvancedAndAboutPages(OpenSettings):
         self.dlg._show_tab("Advanced")
         for language in ("繁體中文", "English"):
             self.dlg._on_language_change(language)
-            for width in (820, 720, 820):                       # and on one line again
+            for width in (820, 720, 820):  # and on one line again
                 with self.subTest(language, width=width):
                     self.dlg.geometry(f"{width}x680")
                     self.assertTrue(pump(self.app, lambda width=width: self.dlg.winfo_width() == width))
                     pump(self.app, timeout=0.2)
                     notes = [row.title_label.master.winfo_children()[1] for row in self.rows()]
                     for row, note, key in zip(self.rows(), notes, self.NOTES, strict=True):
-                        control, = row.grid_slaves(row=0, column=1)
-                        self.assertLessEqual(note._label.winfo_reqwidth(), note.winfo_width())          # whole
+                        (control,) = row.grid_slaves(row=0, column=1)
+                        self.assertLessEqual(note._label.winfo_reqwidth(), note.winfo_width())  # whole
                         self.assertLessEqual(note.winfo_rootx() + note.winfo_width(), control.winfo_rootx())
                         self.assertEqual("".join(note.cget("text").split()), "".join(gui.t(key).split()))
-                    if width == 720 or language == "繁體中文":   # the longest: on two lines only where it must be
+                    if width == 720 or language == "繁體中文":  # the longest: on two lines only where it must be
                         self.assertEqual("\n" in notes[-1].cget("text"), width == 720)
 
     def test_where_an_explanation_breaks(self):
@@ -618,8 +670,8 @@ class TestTheAdvancedAndAboutPages(OpenSettings):
                             self.assertLessEqual(gui.font_info(label, "measure", line), width, line)
                             self.assertNotIn(line[0], "，。、；：？！）」』】》", lines)
                             self.assertNotIn(line[-1], "（「『【《", lines)
-                        self.assertNotEqual(lines[0], "X")          # Tk's own wrapping left it alone there
-                        if language == "English":                   # no word is taken apart
+                        self.assertNotEqual(lines[0], "X")  # Tk's own wrapping left it alone there
+                        if language == "English":  # no word is taken apart
                             self.assertEqual(" ".join(lines).split(), gui.t(key).split())
 
 
@@ -674,7 +726,7 @@ class TestSettingsGuiComprehensive(unittest.TestCase):
             pump(app, timeout=0.05)
             page = dlg._content_container
             built = page.winfo_children()
-            self.assertEqual(dlg._page_area.winfo_children(), [page])           # the page before it is gone
+            self.assertEqual(dlg._page_area.winfo_children(), [page])  # the page before it is gone
             dlg._nav_buttons[key].invoke()
             pump(app, timeout=0.05)
             self.assertIs(dlg._content_container, page)
@@ -734,7 +786,9 @@ class TestSettingsGuiComprehensive(unittest.TestCase):
         app._is_downloading = True
 
         blocked_path = os.path.join(self.base, "should_be_blocked")
-        with mock.patch("inamber.gui.CustomMessageBox.show", autospec=True, side_effect=lambda s: (s.destroy(), True)[1]) as m_box:
+        with mock.patch(
+            "inamber.gui.CustomMessageBox.show", autospec=True, side_effect=lambda s: (s.destroy(), True)[1]
+        ) as m_box:
             dlg2._apply_dir(blocked_path)
             self.assertTrue(m_box.called)
             self.assertEqual(Config.DOWNLOAD_DIR, os.path.abspath(pending_path))
@@ -804,7 +858,9 @@ class TestSettingsGuiComprehensive(unittest.TestCase):
 
         # Busy protection during download (also restores option menu displayed values)
         app._is_downloading = True
-        with mock.patch("inamber.gui.CustomMessageBox.show", autospec=True, side_effect=lambda s: (s.destroy(), True)[1]) as m_box:
+        with mock.patch(
+            "inamber.gui.CustomMessageBox.show", autospec=True, side_effect=lambda s: (s.destroy(), True)[1]
+        ) as m_box:
             dlg._retry_opt.set("3")
             dlg._on_retry_change("3")
             self.assertTrue(m_box.called)
@@ -820,7 +876,9 @@ class TestSettingsGuiComprehensive(unittest.TestCase):
         # Also check General tab _dir_entry restoration on busy rejection and no duplicate popup on close
         dlg._show_tab("General")
         pump(app, timeout=0.05)
-        with mock.patch("inamber.gui.CustomMessageBox.show", autospec=True, side_effect=lambda s: (s.destroy(), True)[1]) as m_box2:
+        with mock.patch(
+            "inamber.gui.CustomMessageBox.show", autospec=True, side_effect=lambda s: (s.destroy(), True)[1]
+        ) as m_box2:
             dlg._dir_entry.delete(0, "end")
             dlg._dir_entry.insert(0, os.path.join(self.base, "dirty_while_busy"))
             dlg._on_save()
@@ -869,7 +927,9 @@ class TestSettingsGuiComprehensive(unittest.TestCase):
             f.write("not a dir")
         impossible_dir = os.path.join(blocker_file, "sub")
 
-        with mock.patch("inamber.gui.CustomMessageBox.show", autospec=True, side_effect=lambda s: (s.destroy(), True)[1]) as m_err:
+        with mock.patch(
+            "inamber.gui.CustomMessageBox.show", autospec=True, side_effect=lambda s: (s.destroy(), True)[1]
+        ) as m_err:
             dlg._dir_entry.delete(0, "end")
             dlg._dir_entry.insert(0, impossible_dir)
             dlg._on_save()
@@ -895,8 +955,12 @@ class TestSettingsGuiComprehensive(unittest.TestCase):
 
         # 5. Browse button while downloading is rejected immediately without opening chooser
         app._is_downloading = True
-        with mock.patch("inamber.gui.CustomMessageBox.show", autospec=True, side_effect=lambda s: (s.destroy(), True)[1]) as m_busy2, \
-             mock.patch("inamber.gui.filedialog.askdirectory") as m_ask:
+        with (
+            mock.patch(
+                "inamber.gui.CustomMessageBox.show", autospec=True, side_effect=lambda s: (s.destroy(), True)[1]
+            ) as m_busy2,
+            mock.patch("inamber.gui.filedialog.askdirectory") as m_ask,
+        ):
             dlg._on_browse()
             self.assertEqual(m_busy2.call_count, 1)
             self.assertFalse(m_ask.called)
@@ -940,7 +1004,7 @@ class TestSettingsGuiComprehensive(unittest.TestCase):
             # Do NOT press Enter in Settings; click Start Download directly on main window
             before_calls = len(read_calls(self.base))
             app._on_clear_list()
-            app._listbox.insert("end", f"https://x.com/ok/status/99{n}\n")       # a post id is digits only
+            app._listbox.insert("end", f"https://x.com/ok/status/99{n}\n")  # a post id is digits only
             app._refresh_count()
             app._on_start_download()
             self.assertTrue(pump(app, lambda: not app._is_downloading, 15))
@@ -961,8 +1025,16 @@ class TestAClosedSettingsWindowIsFreed(unittest.TestCase):
     """CustomTkinter binds handlers to every widget (bind_all) and never removes them: a click handler for each window,
     wheel and Shift handlers for each scrollable frame. Every Settings window that was closed stayed in memory (about
     80 KB each), and every click or wheel step ran the handlers of all of them (10 ms per wheel step after 450)."""
-    GLOBAL = ("<Button-1>", "<Button-4>", "<Button-5>", "<KeyPress-Shift_L>", "<KeyPress-Shift_R>",
-              "<KeyRelease-Shift_L>", "<KeyRelease-Shift_R>")
+
+    GLOBAL = (
+        "<Button-1>",
+        "<Button-4>",
+        "<Button-5>",
+        "<KeyPress-Shift_L>",
+        "<KeyPress-Shift_R>",
+        "<KeyRelease-Shift_L>",
+        "<KeyRelease-Shift_R>",
+    )
 
     def setUp(self):
         self.base = new_base()
@@ -976,23 +1048,25 @@ class TestAClosedSettingsWindowIsFreed(unittest.TestCase):
     def test_closing_it_removes_its_handlers_and_frees_it(self):
         import gc
         import weakref
+
         at_start = self.handlers()
         windows = []
         for _ in range(3):
             self.app._on_settings()
             pump(self.app, timeout=0.05)
             windows.append(weakref.ref(self.app._settings_window))
-            self.assertEqual(self.handlers(), {seq: n + 1 for seq, n in at_start.items()})   # its own, still bound
+            self.assertEqual(self.handlers(), {seq: n + 1 for seq, n in at_start.items()})  # its own, still bound
             self.app._settings_window._on_close()
             pump(self.app, timeout=0.05)
             self.assertEqual(self.handlers(), at_start)
         gc.collect()
-        self.assertEqual([window() for window in windows[:-1]], [None, None])   # the last one: App._settings_window
+        self.assertEqual([window() for window in windows[:-1]], [None, None])  # the last one: App._settings_window
 
     def test_closing_the_app_with_the_window_open_raises_nothing(self):
         # Closing the app destroys the open window first: what the window takes back must not be deleted twice (that
         # stopped the root's destroy half way, and tkinter went on using the dead window as its default).
         import customtkinter as ctk
+
         self.app._on_settings()
         pump(self.app, timeout=0.05)
         errors, real = [], ctk.CTk.destroy
@@ -1003,6 +1077,7 @@ class TestAClosedSettingsWindowIsFreed(unittest.TestCase):
             except Exception as e:
                 errors.append(e)
                 raise
+
         with mock.patch.object(ctk.CTk, "destroy", destroy):
             self.app._on_closing(confirm=False)
         self.assertEqual(errors, [])
@@ -1011,6 +1086,7 @@ class TestAClosedSettingsWindowIsFreed(unittest.TestCase):
         # CustomTkinter also kept every window it made in its DPI table, for good, and left each one's click handler.
         import gc
         import weakref
+
         at_start = self.handlers()
         box = gui.CustomMessageBox(self.app, "T", "A message.")
         pump(self.app, timeout=0.05)
@@ -1020,11 +1096,11 @@ class TestAClosedSettingsWindowIsFreed(unittest.TestCase):
         self.app._on_expand_log()
         pump(self.app, timeout=0.05)
         closed.append(weakref.ref(self.app._log_window))
-        self.app.tk.eval(self.app._log_window.protocol("WM_DELETE_WINDOW"))       # its [X]
+        self.app.tk.eval(self.app._log_window.protocol("WM_DELETE_WINDOW"))  # its [X]
         pump(self.app, timeout=0.05)
         gc.collect()
         self.assertEqual([window() for window in closed], [None, None])
-        self.assertEqual(self.handlers(), at_start)                                # their click handlers too
+        self.assertEqual(self.handlers(), at_start)  # their click handlers too
 
 
 class TestSettingsSaveFailure(Base):
@@ -1033,7 +1109,7 @@ class TestSettingsSaveFailure(Base):
     @unittest.skipIf(os.geteuid() == 0, "root ignores file permissions")
     def test_save_settings_reports_a_failure(self):
         self.assertTrue(Config.save_settings())
-        os.chmod(self.base, 0o555)                  # read-only project folder
+        os.chmod(self.base, 0o555)  # read-only project folder
         self.addCleanup(os.chmod, self.base, 0o755)
         self.assertFalse(Config.save_settings())
 
@@ -1041,18 +1117,21 @@ class TestSettingsSaveFailure(Base):
     def test_the_settings_dialog_shows_it(self):
         from inamber import gui
         from inamber.translations import t
+
         self.install_fake_tools()
         app = gui.App()
         self.addCleanup(close_app, app)
         app._on_settings()
         dialog = app._settings_window
         target = tempfile.mkdtemp(prefix="target_", dir=SANDBOX)
-        with mock.patch.object(Config, "save_settings", return_value=False), \
-                self.assertLogs("inamber", "ERROR") as logs:
+        with (
+            mock.patch.object(Config, "save_settings", return_value=False),
+            self.assertLogs("inamber", "ERROR") as logs,
+        ):
             dialog._apply_dir(target)
         self.assertEqual(dialog._status_lbl.cget("text"), t("status_save_failed"))
         self.assertIn("Cannot save", logs.output[0])
-        self.assertEqual(Config.DOWNLOAD_DIR, target)     # still used until the app is closed
+        self.assertEqual(Config.DOWNLOAD_DIR, target)  # still used until the app is closed
 
 
 class TestStaleSettingsTempFiles(Base):
@@ -1078,13 +1157,14 @@ class TestStaleSettingsTempFiles(Base):
             file_utils.os.replace = lambda *args: os.kill(os.getpid(), signal.SIGKILL)
             Config.save_settings()
         """)
-        run = subprocess.run([sys.executable, "-I", "-B", "-c", child],
-                             capture_output=True, text=True, timeout=60, check=False)
+        run = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", child], capture_output=True, text=True, timeout=60, check=False
+        )
         self.assertEqual(run.returncode, -signal.SIGKILL, run.stderr)
         leftovers = [n for n in os.listdir(self.base) if n.endswith(".tmp")]
-        self.assertEqual(len(leftovers), 1, leftovers)             # the premise: a killed save does leave one
+        self.assertEqual(len(leftovers), 1, leftovers)  # the premise: a killed save does leave one
         self.assertFalse(os.path.exists(Config.SETTINGS_FILE))
-        old = time.time() - 3600                                   # ... and the next start comes later
+        old = time.time() - 3600  # ... and the next start comes later
         os.utime(os.path.join(self.base, leftovers[0]), (old, old))
         Config.load_settings()
         self.assertEqual([n for n in os.listdir(self.base) if n.endswith(".tmp")], [])
@@ -1100,7 +1180,7 @@ class TestStaleSettingsTempFiles(Base):
         self.assertTrue(os.path.exists(Config.SETTINGS_FILE))
 
     def test_a_save_that_is_running_right_now_is_left_alone(self):
-        fresh = self.temp_file(age=0)                              # e.g. a second instance starts mid-save
+        fresh = self.temp_file(age=0)  # e.g. a second instance starts mid-save
         Config.load_settings()
         self.assertTrue(os.path.exists(fresh))
 
@@ -1108,18 +1188,18 @@ class TestStaleSettingsTempFiles(Base):
         elsewhere = os.path.join(self.base, "precious.txt")
         with open(elsewhere, "w") as f:
             f.write("keep me")
-        link = self.temp_file()                                    # replaced by a symlink with the same name
+        link = self.temp_file()  # replaced by a symlink with the same name
         os.remove(link)
         os.symlink(elsewhere, link)
         folder = os.path.join(self.base, f"settings.json.{uuid.uuid4().hex}.tmp")
         os.mkdir(folder)
         others = [
             self.temp_file("settings.json.bak"),
-            self.temp_file("settings.json.tmp"),                              # no id
-            self.temp_file(f"settings.json.{'g' * 32}.tmp"),                  # not hex
-            self.temp_file(f"settings.json.{uuid.uuid4().hex}.tmp.old"),      # not ours
-            self.temp_file(f"xsettings.json.{uuid.uuid4().hex}.tmp"),         # another file
-            self.temp_file(f"download_queue.txt.{uuid.uuid4().hex}.tmp"),     # another file's temp file
+            self.temp_file("settings.json.tmp"),  # no id
+            self.temp_file(f"settings.json.{'g' * 32}.tmp"),  # not hex
+            self.temp_file(f"settings.json.{uuid.uuid4().hex}.tmp.old"),  # not ours
+            self.temp_file(f"xsettings.json.{uuid.uuid4().hex}.tmp"),  # another file
+            self.temp_file(f"download_queue.txt.{uuid.uuid4().hex}.tmp"),  # another file's temp file
         ]
         Config.load_settings()
         for path in others + [folder, elsewhere]:
@@ -1133,7 +1213,7 @@ class TestStaleSettingsTempFiles(Base):
         os.mkdir(real)
         Config.SETTINGS_FILE = os.path.join(self.base, "settings.json")
         os.symlink(os.path.join(real, "settings.json"), Config.SETTINGS_FILE)
-        self.assertTrue(Config.save_settings())                    # temp files are created next to the target
+        self.assertTrue(Config.save_settings())  # temp files are created next to the target
         stale = self.temp_file(folder=real)
         Config.load_settings()
         self.assertFalse(os.path.exists(stale))
@@ -1194,11 +1274,11 @@ class TestTheProjectFolderIsNotSavedAsAPath(Base):
         renamed = self.base + "-renamed"
         self.move_to(renamed, keep_old=False)
         self.assertEqual(Config.DOWNLOAD_DIR, renamed)
-        self.assertIsNone(Config.MISSING_DOWNLOAD_DIR)                  # no "drive not connected?" warning
+        self.assertIsNone(Config.MISSING_DOWNLOAD_DIR)  # no "drive not connected?" warning
 
     def test_a_settings_file_that_stored_the_project_folder_is_brought_up_to_date(self):
         with open(Config.SETTINGS_FILE, "w", encoding="utf-8") as f:
-            json.dump({"download_dir": self.base}, f)                   # what earlier versions wrote
+            json.dump({"download_dir": self.base}, f)  # what earlier versions wrote
         Config.load_settings()
         Config.save_settings()
         self.assertEqual(self.saved_dir(), "")
@@ -1216,4 +1296,3 @@ class TestTheProjectFolderIsNotSavedAsAPath(Base):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
-

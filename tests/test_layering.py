@@ -1,4 +1,5 @@
 """The layering of inamber/: a module may only import modules of strictly lower layers."""
+
 # Dynamic imports (importlib, __import__) are not checked.
 # Neither is a submodule reached as an attribute after `import inamber[.<module>]` (inamber.gui.x).
 # The sources are only parsed. There is no `from common import ...` either, because common imports inamber: an
@@ -13,7 +14,7 @@ PKG_DIR = Path(__file__).resolve().parents[1] / "inamber"
 # __init__ is -1: every module may import it and it may import none, because importing any submodule runs it first.
 LAYERS = {
     "__init__": -1,
-    "chooser": 0,       # a program of its own: it imports nothing of the package
+    "chooser": 0,  # a program of its own: it imports nothing of the package
     "file_utils": 0,
     "config": 1,
     "sites": 2,
@@ -49,7 +50,7 @@ def import_problems(pkg_dir):
     for path in sorted(pkg_dir.glob("*.py")):
         importer = path.stem
         if importer not in LAYERS:
-            continue    # table_problems() reports it
+            continue  # table_problems() reports it
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), str(path))):
             if not isinstance(node, (ast.Import, ast.ImportFrom)):
                 continue
@@ -59,19 +60,29 @@ def import_problems(pkg_dir):
                         f"{pkg_dir.name}/{path.name}:{node.lineno}: {importer} (layer {LAYERS[importer]}) imports "
                         f"{target} (layer {LAYERS[target]}), but only lower layers may be imported. Move the shared "
                         "part into a lower layer, or have the caller pass it in as a parameter; to change LAYERS "
-                        "itself, tell the user first.")
+                        "itself, tell the user first."
+                    )
     return problems
 
 
 def table_problems(pkg_dir):
     """Rule 2: LAYERS and the folder match. It also keeps a wrong path, with nothing to scan, from passing."""
     modules = {path.stem for path in pkg_dir.glob("*.py")}
-    problems = [f"{pkg_dir.name}/{name}.py is not in LAYERS: a new module first needs a row appended to LAYERS."
-                for name in sorted(modules - LAYERS.keys())]
-    problems += [f"LAYERS lists {name}, but there is no {pkg_dir.name}/{name}.py: deleting or renaming a module "
-                 "means updating LAYERS too." for name in sorted(LAYERS.keys() - modules)]
-    problems += [f"{path.relative_to(pkg_dir.parent)} is in a subfolder: this test only covers a flat package, "
-                 "so extend the test first." for path in sorted(pkg_dir.rglob("*.py")) if path.parent != pkg_dir]
+    problems = [
+        f"{pkg_dir.name}/{name}.py is not in LAYERS: a new module first needs a row appended to LAYERS."
+        for name in sorted(modules - LAYERS.keys())
+    ]
+    problems += [
+        f"LAYERS lists {name}, but there is no {pkg_dir.name}/{name}.py: deleting or renaming a module "
+        "means updating LAYERS too."
+        for name in sorted(LAYERS.keys() - modules)
+    ]
+    problems += [
+        f"{path.relative_to(pkg_dir.parent)} is in a subfolder: this test only covers a flat package, "
+        "so extend the test first."
+        for path in sorted(pkg_dir.rglob("*.py"))
+        if path.parent != pkg_dir
+    ]
     return problems
 
 
@@ -108,9 +119,9 @@ class TestLayering(unittest.TestCase):
             ({"file_utils": "from .gui import x"}, 1),
             ({"file_utils": "def f():\n    from . import gui", "gui": ""}, 1),
             ({"file_utils": "if TYPE_CHECKING:\n    from . import gui", "gui": ""}, 1),
-            ({"sites": "from . import system", "system": ""}, 1),   # the same layer
-            ({"gui": "from . import config", "config": ""}, 0),     # downward
-            ({"file_utils": "from . import __version__"}, 0),           # a name from __init__, not a module
+            ({"sites": "from . import system", "system": ""}, 1),  # the same layer
+            ({"gui": "from . import config", "config": ""}, 0),  # downward
+            ({"file_utils": "from . import __version__"}, 0),  # a name from __init__, not a module
             ({"file_utils": "import inamber"}, 0),
             ({"file_utils": "import os"}, 0),
         ]

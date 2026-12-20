@@ -1,4 +1,5 @@
 """dependencies.py: finding, downloading and updating yt-dlp and ffmpeg."""
+
 import hashlib
 import io
 import logging
@@ -14,7 +15,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 from common import (
-    Base, Config, DownloaderCore, DownloadThread, EnvManager, PROJECT, ProcessManager, ShutdownRequested, read_calls,
+    PROJECT,
+    Base,
+    Config,
+    DownloaderCore,
+    DownloadThread,
+    EnvManager,
+    ProcessManager,
+    ShutdownRequested,
+    read_calls,
     write_fake_ytdlp,
 )
 
@@ -45,16 +54,18 @@ class TestEnvManager(Base):
 
     def _serve(self):
         """Local HTTP server: /full is complete, /short promises 10000 bytes but sends 3000."""
+
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
                 promised = 3000 if self.path == "/full" else 10000
                 self.send_response(200)
                 self.send_header("Content-Length", str(promised))
                 self.end_headers()
-                self.wfile.write(b"x" * 3000)   # then the connection is closed
+                self.wfile.write(b"x" * 3000)  # then the connection is closed
 
             def log_message(self, *args):
                 pass
+
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
@@ -78,15 +89,15 @@ class TestEnvManager(Base):
 
     def test_update_never_raises(self):
         env = EnvManager(self.log)
-        env.update_yt_dlp()                                     # Case 1: missing binary
+        env.update_yt_dlp()  # Case 1: missing binary
         with open(Config.YT_DLP_EXE, "w") as f:
             f.write("not executable")
         os.chmod(Config.YT_DLP_EXE, 0o644)
-        env.update_yt_dlp()                                     # Case 2: non-executable binary (catches PermissionError)
+        env.update_yt_dlp()  # Case 2: non-executable binary (catches PermissionError)
         with open(Config.YT_DLP_EXE, "w") as f:
             f.write("#!/bin/sh\nexit 1\n")
         os.chmod(Config.YT_DLP_EXE, 0o755)
-        env.update_yt_dlp()                                     # Case 3: execution failure (catches CalledProcessError)
+        env.update_yt_dlp()  # Case 3: execution failure (catches CalledProcessError)
 
 
 class TestSystemFfmpegFallback(Base):
@@ -113,7 +124,7 @@ class TestSystemFfmpegFallback(Base):
         self.assertEqual(Config.FFMPEG_EXE, self.system_ffmpeg)
 
     def test_used_when_the_download_fails(self):
-        self.assertTrue(EnvManager(self.log).check_all())     # point_config_to() made the URL unreachable
+        self.assertTrue(EnvManager(self.log).check_all())  # point_config_to() made the URL unreachable
         self.assertEqual(Config.FFMPEG_EXE, self.system_ffmpeg)
 
     def test_a_small_system_ffmpeg_is_not_downloaded_over(self):
@@ -123,10 +134,10 @@ class TestSystemFfmpegFallback(Base):
         wrapper = '#!/bin/sh\nexec docker run --rm -v "$PWD:/w" -w /w jrottenberg/ffmpeg "$@"\n'
         with open(self.system_ffmpeg, "w") as f:
             f.write(wrapper)
-        self.assertTrue(EnvManager(self.log).check_all())     # the download fails: the system's ffmpeg is used
+        self.assertTrue(EnvManager(self.log).check_all())  # the download fails: the system's ffmpeg is used
         self.assertEqual(Config.FFMPEG_EXE, self.system_ffmpeg)
         with mock.patch.object(EnvManager, "_download_ffmpeg") as fetch:
-            self.assertTrue(EnvManager(self.log).check_all())     # the next batch
+            self.assertTrue(EnvManager(self.log).check_all())  # the next batch
         self.assertFalse(fetch.called)
         with open(self.system_ffmpeg) as f:
             self.assertEqual(f.read(), wrapper)
@@ -158,6 +169,7 @@ class TestProgramWithoutItsLauncher(Base):
     def setUp(self):
         super().setUp()
         from inamber.dependencies import BIN_SUFFIX
+
         self.exe = os.path.join(self.base, "yt-dlp")
         with open(self.exe + BIN_SUFFIX, "wb") as f:
             f.write(b"x" * 4096)
@@ -172,7 +184,7 @@ class TestProgramWithoutItsLauncher(Base):
 
     def test_the_program_with_its_launcher_is_accepted(self):
         with open(self.exe, "w") as f:
-            f.write("#!/bin/sh\nexec true\n")                            # small, as the real launcher is
+            f.write("#!/bin/sh\nexec true\n")  # small, as the real launcher is
         os.chmod(self.exe, 0o755)
         self.assertTrue(self.ensure())
         self.assertEqual(self.fetched, [])
@@ -183,10 +195,13 @@ class TestDownloadUrlPerCpu(unittest.TestCase):
     sent the user to that same dead link. The architecture-independent build runs there instead."""
 
     def url_on(self, cpu: str) -> str:
-        code = (f"import platform\nplatform.machine = lambda: {cpu!r}\n"
-                "from inamber.config import Config\nprint(Config.YT_DLP_URL)\n")
-        return subprocess.run([sys.executable, "-c", code], cwd=PROJECT, stdout=subprocess.PIPE, text=True,
-                              check=True).stdout.strip()
+        code = (
+            f"import platform\nplatform.machine = lambda: {cpu!r}\n"
+            "from inamber.config import Config\nprint(Config.YT_DLP_URL)\n"
+        )
+        return subprocess.run(
+            [sys.executable, "-c", code], cwd=PROJECT, stdout=subprocess.PIPE, text=True, check=True
+        ).stdout.strip()
 
     def test_32_bit_arm_gets_the_architecture_independent_build(self):
         for cpu in ("armv7l", "armv6l"):
@@ -223,6 +238,7 @@ class TestDownloadedToolsMatchTheirChecksums(Base):
 
             def log_message(self, *args):
                 pass
+
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
@@ -269,8 +285,10 @@ class TestDownloadedToolsMatchTheirChecksums(Base):
         name = "ffmpeg-master-latest-linux64-gpl.tar.xz"
         with mock.patch("inamber.dependencies.shutil.which", return_value=None):  # no system ffmpeg to fall back on
             for listed, installed in ((b"another build", False), (archive, True)):
-                Config.FFMPEG_URL = self.serve({f"/latest/{name}": archive,
-                                                "/latest/checksums.sha256": self.checksums(name, listed)}) + f"/latest/{name}"
+                Config.FFMPEG_URL = (
+                    self.serve({f"/latest/{name}": archive, "/latest/checksums.sha256": self.checksums(name, listed)})
+                    + f"/latest/{name}"
+                )
                 self.assertEqual(EnvManager(self.log)._download_ffmpeg(), installed)
                 self.assertEqual(os.path.exists(Config.FFMPEG_EXE), installed)
 
@@ -280,15 +298,19 @@ class TestDownloadedToolsMatchTheirChecksums(Base):
         # real archive: 5.7 s instead of 2.5 s, the same file). Here what follows ffmpeg cannot even be read: cut off.
         buf = io.BytesIO()
         with tarfile.open(fileobj=buf, mode="w:xz") as tar:
-            for member, data in (("ffmpeg-master/bin/ffmpeg", self.PROGRAM),
-                                 ("ffmpeg-master/bin/ffplay", os.urandom(1 << 18))):
+            for member, data in (
+                ("ffmpeg-master/bin/ffmpeg", self.PROGRAM),
+                ("ffmpeg-master/bin/ffplay", os.urandom(1 << 18)),
+            ):
                 entry = tarfile.TarInfo(member)
                 entry.size = len(data)
                 tar.addfile(entry, io.BytesIO(data))
-        archive = buf.getvalue()[:-(1 << 16)]
+        archive = buf.getvalue()[: -(1 << 16)]
         name = "ffmpeg-master-latest-linux64-gpl.tar.xz"
-        Config.FFMPEG_URL = self.serve({f"/latest/{name}": archive,
-                                        "/latest/checksums.sha256": self.checksums(name, archive)}) + f"/latest/{name}"
+        Config.FFMPEG_URL = (
+            self.serve({f"/latest/{name}": archive, "/latest/checksums.sha256": self.checksums(name, archive)})
+            + f"/latest/{name}"
+        )
         with mock.patch("inamber.dependencies.shutil.which", return_value=None):  # no system ffmpeg to fall back on
             self.assertTrue(EnvManager(self.log)._download_ffmpeg())
         with open(Config.FFMPEG_EXE, "rb") as f:
@@ -299,6 +321,7 @@ class TestDenoForOtherSites(Base):
     """yt-dlp needs a JavaScript runtime for YouTube (since 2025.11). Deno is fetched and checked like yt-dlp and ffmpeg,
     but only for a batch with a URL of another site, and a batch never waits for it: without it YouTube finds fewer
     formats, and everything else is the same."""
+
     NAME = "deno-x86_64-unknown-linux-gnu.zip"
     PROGRAM = TestDownloadedToolsMatchTheirChecksums.PROGRAM
     serve = TestDownloadedToolsMatchTheirChecksums.serve
@@ -317,10 +340,17 @@ class TestDenoForOtherSites(Base):
 
     def deno_from(self, archive: bytes, listed: bytes | None = None):
         """Deno's download and its own SHA-256 list (<name>.sha256sum) on a local server."""
-        Config.DENO_URL = self.serve({
-            f"/latest/download/{self.NAME}": archive,
-            f"/latest/download/{self.NAME}.sha256sum": self.checksums(self.NAME, archive if listed is None else listed),
-        }) + f"/latest/download/{self.NAME}"
+        Config.DENO_URL = (
+            self.serve(
+                {
+                    f"/latest/download/{self.NAME}": archive,
+                    f"/latest/download/{self.NAME}.sha256sum": self.checksums(
+                        self.NAME, archive if listed is None else listed
+                    ),
+                }
+            )
+            + f"/latest/download/{self.NAME}"
+        )
 
     def leftovers(self):
         return [p for p in (Config.DENO_EXE + ".tmp", Config.DENO_ARCHIVE) if os.path.exists(p)]
@@ -339,9 +369,11 @@ class TestDenoForOtherSites(Base):
         self.assertFalse(os.path.exists(Config.DENO_EXE))
 
     def test_without_it_the_batch_goes_on(self):
-        for name, archive, listed in (("another build", self.zipped(), b"another build"),
-                                      ("no deno in the zip", self.zipped("bin/deno"), None),
-                                      ("not a zip", b"PK, but not a zip", None)):
+        for name, archive, listed in (
+            ("another build", self.zipped(), b"another build"),
+            ("no deno in the zip", self.zipped("bin/deno"), None),
+            ("not a zip", b"PK, but not a zip", None),
+        ):
             with self.subTest(name):
                 self.deno_from(archive, listed)
                 with self.assertLogs(self.log, "WARNING") as logs:
@@ -358,16 +390,16 @@ class TestDenoForOtherSites(Base):
         self.assertEqual([line for line in logs.output if "Missing or corrupted" in line], [])
 
     def test_it_is_not_fetched_while_yt_dlp_is_missing(self):
-        os.remove(Config.YT_DLP_EXE)                        # and YT_DLP_URL cannot be reached: it stays missing
+        os.remove(Config.YT_DLP_EXE)  # and YT_DLP_URL cannot be reached: it stays missing
         with mock.patch.object(EnvManager, "_download_deno") as fetch:
             self.assertFalse(EnvManager(self.log).check_all(js_runtime=True))
         self.assertFalse(fetch.called)
 
     def test_a_stop_while_it_is_fetched_is_a_stop(self):
-        ProcessManager.cancel()                             # the Stop button, while the download runs
+        ProcessManager.cancel()  # the Stop button, while the download runs
         self.addCleanup(ProcessManager.clear_cancel)
         self.deno_from(self.zipped())
-        with self.assertRaises(ShutdownRequested):          # CancelRequested: not a failed download
+        with self.assertRaises(ShutdownRequested):  # CancelRequested: not a failed download
             EnvManager(self.log)._download_deno()
         self.assertFalse(os.path.exists(Config.DENO_EXE))
         self.assertEqual(self.leftovers(), [])
@@ -395,6 +427,7 @@ class TestStopWhileTheToolsAreFetched(Base):
     ffmpeg was fetched after it, and the log then said "yt-dlp download failed" although yt-dlp had been installed
     (measured: Stop at 1 s of an 8 s download took effect after 7 s). Stopped while the new program was tried, it was
     left installed without that try, which on Alpine and NixOS means without the script that lets it start at all."""
+
     PROGRAM = b"#!/bin/sh\necho 1.0\n" + b"#" * 4096 + b"\n"
 
     def setUp(self):
@@ -418,14 +451,15 @@ class TestStopWhileTheToolsAreFetched(Base):
                 step = max(1, len(body) // 50)
                 try:
                     for i in range(0, len(body), step):
-                        self.wfile.write(body[i:i + step])
+                        self.wfile.write(body[i : i + step])
                         self.wfile.flush()
                         time.sleep(seconds / 50 if body is program else 0)
                 except OSError:
-                    pass                                    # the client went away
+                    pass  # the client went away
 
             def log_message(self, *args):
                 pass
+
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
@@ -449,6 +483,7 @@ class TestStopWhileTheToolsAreFetched(Base):
 
             def log_message(self, *args):
                 pass
+
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         server.daemon_threads = True
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -471,17 +506,18 @@ class TestStopWhileTheToolsAreFetched(Base):
             thread.start()
             time.sleep(1)
             stopped = time.time()
-            ProcessManager.cancel()                                 # the Stop button
+            ProcessManager.cancel()  # the Stop button
             self.assertTrue(done.wait(5), "Stop was not honoured")
         self.assertLess(time.time() - stopped, 3)
-        self.assertEqual(pending, urls)                             # the URLs stay in the list
-        self.assertEqual(self.installed(), [])                      # nothing installed, nothing half written
+        self.assertEqual(pending, urls)  # the URLs stay in the list
+        self.assertEqual(self.installed(), [])  # nothing installed, nothing half written
         self.assertEqual([r.getMessage() for r in logs.records if r.levelno >= logging.ERROR], [])
 
     def test_stop_while_the_new_program_is_tried_installs_nothing(self):
         trying = os.path.join(self.base, "being tried")
-        program = (f'#!/bin/sh\n[ "$1" = --version ] && echo > "{trying}" && exec sleep 30\n'.encode()
-                   + b"#" * 4096 + b"\n")
+        program = (
+            f'#!/bin/sh\n[ "$1" = --version ] && echo > "{trying}" && exec sleep 30\n'.encode() + b"#" * 4096 + b"\n"
+        )
         Config.YT_DLP_URL = self.serve(program)
         outcome = {}
 
@@ -490,6 +526,7 @@ class TestStopWhileTheToolsAreFetched(Base):
                 outcome["r"] = EnvManager(self.log)._download_yt_dlp()
             except ShutdownRequested as e:
                 outcome["r"] = type(e).__name__
+
         thread = threading.Thread(target=work)
         thread.start()
         deadline = time.time() + 15
@@ -497,7 +534,7 @@ class TestStopWhileTheToolsAreFetched(Base):
             time.sleep(0.02)
         ProcessManager.cancel()
         thread.join(15)
-        self.assertEqual(outcome, {"r": "CancelRequested"})         # a stop, not a failed download
+        self.assertEqual(outcome, {"r": "CancelRequested"})  # a stop, not a failed download
         self.assertEqual(self.installed(), [])
 
     def test_stop_while_the_connection_is_quiet_is_a_stop(self):
@@ -512,18 +549,19 @@ class TestStopWhileTheToolsAreFetched(Base):
                 ProcessManager.clear_cancel()
                 outcome = {}
 
-                def work():
+                def work(outcome=outcome):
                     try:
                         outcome["r"] = EnvManager(self.log).check_all()
                     except ShutdownRequested as e:
                         outcome["r"] = type(e).__name__
+
                 with self.assertLogs(self.log, "INFO") as logs:
                     thread = threading.Thread(target=work)
                     thread.start()
                     time.sleep(0.5)
-                    ProcessManager.cancel()                         # the Stop button
+                    ProcessManager.cancel()  # the Stop button
                     thread.join(15)
-                self.assertEqual(outcome, {"r": "CancelRequested"})     # a stop, not a failed download
+                self.assertEqual(outcome, {"r": "CancelRequested"})  # a stop, not a failed download
                 self.assertEqual([line for line in logs.output if line.startswith(("WARNING", "ERROR"))], [])
                 self.assertEqual([line for line in logs.output if "ffmpeg" in line], [])  # the next one is not begun
 

@@ -5,6 +5,7 @@ that needs more than that (its URLs normalised, its login found in the browsers,
 `Site(...)` appended to SITES - URL filtering, normalisation, login-cookie detection and error handling are all driven
 by its fields. Every other URL is downloaded as one of GENERIC.
 """
+
 import re
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -25,27 +26,27 @@ def _hostname(url: str) -> str:
     """The host of *url* in lowercase, without port and trailing dot; "" if it has none or cannot be parsed."""
     try:
         host = urlsplit(url).hostname or ""
-    except ValueError:                  # an unbalanced "[" in the host part
+    except ValueError:  # an unbalanced "[" in the host part
         return ""
-    return host.rstrip(".")             # "x.com." is x.com
+    return host.rstrip(".")  # "x.com." is x.com
 
 
 @dataclass(frozen=True)
 class Site:
     name: str
     url_prefixes: tuple[str, ...]
-    cookie_domains: tuple[str, ...]        # cookies of these domains (and subdomains) are used
-    login_cookie: str                      # cookie whose presence proves "logged in"
-    required_cookies: tuple[str, ...]      # cookies a cookies file must contain to be useful
-    probe_url: str                         # cheap URL used to test cookie extraction
-    cookies_name: str                      # this site's cookies file in the project folder (one per site)
+    cookie_domains: tuple[str, ...]  # cookies of these domains (and subdomains) are used
+    login_cookie: str  # cookie whose presence proves "logged in"
+    required_cookies: tuple[str, ...]  # cookies a cookies file must contain to be useful
+    probe_url: str  # cheap URL used to test cookie extraction
+    cookies_name: str  # this site's cookies file in the project folder (one per site)
     # group(1) = the URL to keep, the rest is stripped. A URL of the site that it does not match (a profile page, the
     # home page) is not one the site can download, so it does not count. None: every URL with a prefix counts.
     canonical_url: re.Pattern | None = None
-    non_retryable: tuple[str, ...] = ()    # yt-dlp messages that retrying cannot fix
-    login_error: str = ""                  # yt-dlp message that means "not logged in"
-    login_hint: str = ""                   # actionable remediation advice displayed to the user
-    ytdlp_format: str | None = None        # yt-dlp's -f for this site; None: Config.FORMAT
+    non_retryable: tuple[str, ...] = ()  # yt-dlp messages that retrying cannot fix
+    login_error: str = ""  # yt-dlp message that means "not logged in"
+    login_hint: str = ""  # actionable remediation advice displayed to the user
+    ytdlp_format: str | None = None  # yt-dlp's -f for this site; None: Config.FORMAT
 
     def matches(self, url: str) -> bool:
         """True if this site can download *url*."""
@@ -73,27 +74,33 @@ class Site:
         changes: on other sites the query can be the video itself (YouTube's watch?v=)."""
         cleaned = url.strip()
         if self.canonical_url:
-            cleaned = cleaned.split('?')[0].split('#')[0].rstrip('/')
+            cleaned = cleaned.split("?")[0].split("#")[0].rstrip("/")
             m = self.canonical_url.match(cleaned)
             if m:
                 # Match only what follows the status id. A substring search on the whole URL
                 # would also cut user names, e.g. "x.com/likesbot/status/1" -> "x.com".
                 cleaned = m.group(1)
         scheme, sep, rest = cleaned.partition("://")
-        if sep:                     # the path keeps its case: a t.co code is case-sensitive
+        if sep:  # the path keeps its case: a t.co code is case-sensitive
             # The host ends at the path, the query or the fragment ("https://a.example?v=AbC" keeps its "AbC"); a
             # user name before an "@" keeps its case.
             authority = re.match(r"[^/?#]*", rest).group()
             userinfo, at, host = authority.rpartition("@")
-            cleaned = f"{scheme.lower()}://{userinfo}{at}{host.lower()}{rest[len(authority):]}"
+            cleaned = f"{scheme.lower()}://{userinfo}{at}{host.lower()}{rest[len(authority) :]}"
         return cleaned
 
 
 X = Site(
     name="X (Twitter)",
     url_prefixes=(
-        "https://x.com/", "https://www.x.com/", "https://mobile.x.com/", "https://m.x.com/",
-        "https://twitter.com/", "https://www.twitter.com/", "https://mobile.twitter.com/", "https://m.twitter.com/",
+        "https://x.com/",
+        "https://www.x.com/",
+        "https://mobile.x.com/",
+        "https://m.x.com/",
+        "https://twitter.com/",
+        "https://www.twitter.com/",
+        "https://mobile.twitter.com/",
+        "https://m.twitter.com/",
         # Short links are passed through unchanged: yt-dlp's twitter:shortener extractor
         # follows the redirect (to an X post or to any other site the link points to).
         "https://t.co/",
@@ -102,7 +109,7 @@ X = Site(
     login_cookie="auth_token",
     required_cookies=("auth_token", "ct0"),
     probe_url="https://x.com/x/status/1",
-    cookies_name="cookies.txt",            # the file name documented for X (README); keep it
+    cookies_name="cookies.txt",  # the file name documented for X (README); keep it
     # What the X extractors of yt-dlp take (measured), and only that: a post (/<user>/status/<id>, /i/web/status/<id>,
     # /statuses/<id>; /video/1, /photo/1 ... are stripped), a broadcast or Space, a card or video page, a t.co short
     # link. Other pages of X (the home page, a profile, a search) go to yt-dlp's generic extractor and fail. The id or
@@ -137,7 +144,7 @@ SITES: list[Site] = [X]
 # site (no login_cookie): its URLs get the cookies of the browser chosen in Settings (Config.OTHER_SITES_BROWSER), or
 # none.
 GENERIC = Site(
-    name="this site",                      # as in "not logged into this site"
+    name="this site",  # as in "not logged into this site"
     url_prefixes=("https://", "http://"),
     cookie_domains=(),
     login_cookie="",
@@ -145,12 +152,12 @@ GENERIC = Site(
     # Any page: the probe only checks that yt-dlp reads the chosen browser's cookies, which it does before its first
     # request. .invalid never resolves (RFC 2606): nothing is sent anywhere, and no cookie is for that domain.
     probe_url="https://example.invalid/",
-    cookies_name="",                       # none: BrowserCookieManager never looks for a cookies file of such a site
+    cookies_name="",  # none: BrowserCookieManager never looks for a cookies file of such a site
     # As yt-dlp writes them for every site (yt_dlp/extractor/common.py, YoutubeDL.py), not as one site words them.
     non_retryable=(
-        "for how to manually pass cookies",    # the end of each "log in" message, YouTube's "Sign in to confirm" too
+        "for how to manually pass cookies",  # the end of each "log in" message, YouTube's "Sign in to confirm" too
         "This video is DRM protected",
-        "You might want to use a VPN or a proxy server",   # added to every geo restriction error
+        "You might want to use a VPN or a proxy server",  # added to every geo restriction error
     ),
     login_error="for how to manually pass cookies",
     login_hint="Log into the site in your browser, then choose that browser under Settings → Advanced.",

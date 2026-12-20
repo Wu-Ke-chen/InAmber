@@ -1,4 +1,5 @@
 """File helpers without dependencies on the rest of the package (config.py uses them too)."""
+
 import os
 import re
 import time
@@ -14,12 +15,11 @@ def atomic_write_text(path: str, text: str, mode: int | None = None):
     path = os.path.realpath(path)
     tmp = f"{path}.{uuid.uuid4().hex}.tmp"
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL,
-                     mode if mode is not None else 0o666)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode if mode is not None else 0o666)
         try:
             if mode is not None:
                 os.fchmod(fd, mode)
-            f = os.fdopen(fd, 'w', encoding='utf-8')
+            f = os.fdopen(fd, "w", encoding="utf-8")
             fd = -1  # now owned by f
             with f:
                 f.write(text)
@@ -43,15 +43,18 @@ def remove_stale_temp_files(path: str, max_age: float = 60.0):
     Only files older than *max_age* seconds go, so a write that is running right now (a second instance
     starting up) is never touched. Never raises.
     """
-    folder, name = os.path.split(os.path.realpath(path))       # the writer creates them next to the real file
-    ours = re.compile(re.escape(name) + r"\.[0-9a-f]{32}\.tmp")     # uuid4().hex, as in atomic_write_text()
+    folder, name = os.path.split(os.path.realpath(path))  # the writer creates them next to the real file
+    ours = re.compile(re.escape(name) + r"\.[0-9a-f]{32}\.tmp")  # uuid4().hex, as in atomic_write_text()
     now = time.time()
     try:
         with os.scandir(folder) as entries:
             for entry in entries:
                 try:
-                    if (ours.fullmatch(entry.name) and entry.is_file(follow_symlinks=False)
-                            and now - entry.stat(follow_symlinks=False).st_mtime > max_age):
+                    if (
+                        ours.fullmatch(entry.name)
+                        and entry.is_file(follow_symlinks=False)
+                        and now - entry.stat(follow_symlinks=False).st_mtime > max_age
+                    ):
                         os.unlink(entry.path)
                 except OSError:
                     pass

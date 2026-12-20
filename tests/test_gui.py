@@ -5,6 +5,7 @@ Run from the project root:
     .runtime/$(uname -m)/bin/python -m unittest discover -s tests -v
 Skipped automatically when no DISPLAY / WAYLAND_DISPLAY is available.
 """
+
 import json
 import logging
 import os
@@ -18,12 +19,29 @@ import time
 import tkinter as tk
 import unittest
 import uuid
+from typing import ClassVar
 from unittest import mock
 
 from common import (
-    BY_HOST, Base, Config, LockManager, ProcessManager, SANDBOX, atomic_write_lines, close_app, force_close_app,
-    install_fake_tools, point_config_to, process_alive, read_calls, read_lines, reset_shutdown, sites, write_fake_ytdlp,
+    BY_HOST,
+    SANDBOX,
+    Base,
+    Config,
+    LockManager,
+    ProcessManager,
+    atomic_write_lines,
+    close_app,
+    force_close_app,
+    install_fake_tools,
+    point_config_to,
+    process_alive,
+    read_calls,
+    read_lines,
+    reset_shutdown,
+    sites,
+    write_fake_ytdlp,
 )
+
 from inamber import downloader
 from inamber.downloader import Progress
 
@@ -67,7 +85,7 @@ TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 # A real App in a sandbox (argv: base dir, tests dir, mode) that starts one download whose fake yt-dlp sleeps.
-GUI_CHILD = textwrap.dedent('''\
+GUI_CHILD = textwrap.dedent("""\
     import os, signal, sys
     sys.path.insert(0, sys.argv[2])
     from common import Config, install_fake_tools, point_config_to
@@ -93,7 +111,7 @@ GUI_CHILD = textwrap.dedent('''\
         app._on_start_download()
     app.after(50, start)
     app.mainloop()
-''')
+""")
 
 
 @unittest.skipUnless(HAS_DISPLAY, "no display available")
@@ -121,16 +139,20 @@ class TestGui(unittest.TestCase):
         atomic_write_lines(Config.LIST_FILE, ["https://x.com/b/status/2", "https://x.com/c/status/3"])
 
         self.app = app = gui.App()
-        self.check(pump(app, lambda: app._start_btn.cget("state") == "normal", 10),
-                   "startup update finishes and re-enables the Download button")
+        self.check(
+            pump(app, lambda: app._start_btn.cget("state") == "normal", 10),
+            "startup update finishes and re-enables the Download button",
+        )
         self.check(app._start_btn.cget("text") == "Download", "button label restored after update")
-        self.check(self.listbox_text().split() == [
-            "https://x.com/a/status/1", "https://x.com/b/status/2", "https://x.com/c/status/3"],
-            "crash-resume queue merged with download_queue.txt (deduplicated)")
-        self.check(not os.path.exists(Config.PROCESSING_FILE),
-                   ".processing.list handed over (no stale resurrection)")
-        self.check(read_lines(Config.LIST_FILE) == self.listbox_text().split(),
-                   "download_queue.txt persisted with merged list")
+        self.check(
+            self.listbox_text().split()
+            == ["https://x.com/a/status/1", "https://x.com/b/status/2", "https://x.com/c/status/3"],
+            "crash-resume queue merged with download_queue.txt (deduplicated)",
+        )
+        self.check(not os.path.exists(Config.PROCESSING_FILE), ".processing.list handed over (no stale resurrection)")
+        self.check(
+            read_lines(Config.LIST_FILE) == self.listbox_text().split(), "download_queue.txt persisted with merged list"
+        )
         self.check("3 valid" in app._count_label.cget("text"), "count label shows 3")
         self.check(not LockManager(logging.getLogger("t")).acquire(), "lock held by running App")
 
@@ -139,20 +161,24 @@ class TestGui(unittest.TestCase):
         app.clipboard_clear()
         app.clipboard_append("https://x.com/p/status/10")
         app._on_context_paste()
-        app._on_context_paste()            # duplicate -> counted once
+        app._on_context_paste()  # duplicate -> counted once
         app.clipboard_clear()
         app.clipboard_append("https://x.com/q/status/11")
         app._on_context_paste()
         pump(app, timeout=0.2)
         lines = [ln for ln in self.listbox_text().splitlines() if ln.strip()]
-        self.check(lines == ["https://x.com/p/status/10", "https://x.com/p/status/10",
-                             "https://x.com/q/status/11"], f"pasted URLs on separate lines: {lines}")
+        self.check(
+            lines == ["https://x.com/p/status/10", "https://x.com/p/status/10", "https://x.com/q/status/11"],
+            f"pasted URLs on separate lines: {lines}",
+        )
         self.check("2 valid" in app._count_label.cget("text"), "duplicates counted once")
 
         # log records emitted from a worker thread arrive through the main-loop queue
         threading.Thread(target=lambda: logging.getLogger("inamber").warning("from-worker-thread")).start()
-        self.check(pump(app, lambda: "from-worker-thread" in app._log_box.get("1.0", "end"), 3),
-                   "worker-thread log shown in log box")
+        self.check(
+            pump(app, lambda: "from-worker-thread" in app._log_box.get("1.0", "end"), 3),
+            "worker-thread log shown in log box",
+        )
 
         # expanded log window mirrors new records and detaches cleanly on close
         app._on_expand_log()
@@ -161,12 +187,12 @@ class TestGui(unittest.TestCase):
         self.check(win is not None and win.winfo_exists(), "expanded log window opened")
         logging.getLogger("inamber").info("mirrored-line")
         expanded = app._gui_handler.textboxes[-1]
-        self.check(pump(app, lambda: "mirrored-line" in expanded.get("1.0", "end"), 3),
-                   "expanded window receives logs")
+        self.check(pump(app, lambda: "mirrored-line" in expanded.get("1.0", "end"), 3), "expanded window receives logs")
         app.tk.call(win.protocol("WM_DELETE_WINDOW"))
         pump(app, timeout=0.3)
-        self.check(len(app._gui_handler.textboxes) == 1 and app._log_window is None,
-                   "expanded window detached on close")
+        self.check(
+            len(app._gui_handler.textboxes) == 1 and app._log_window is None, "expanded window detached on close"
+        )
 
         # settings button and dialog test
         self.check(app._settings_btn.cget("text") == "Settings", "settings button exists and labeled Settings")
@@ -187,16 +213,20 @@ class TestGui(unittest.TestCase):
         browsed_dir = os.path.join(base, "browsed_downloads")
         with mock.patch("inamber.gui.filedialog.askdirectory", return_value=browsed_dir) as m_ask:
             dlg._on_browse()
-            self.check(m_ask.call_args.kwargs["parent"] is dlg
-                       and m_ask.call_args.kwargs["initialdir"] == os.path.abspath(test_dir),
-                       "browse opens the chooser over the settings window, at the current folder")
+            self.check(
+                m_ask.call_args.kwargs["parent"] is dlg
+                and m_ask.call_args.kwargs["initialdir"] == os.path.abspath(test_dir),
+                "browse opens the chooser over the settings window, at the current folder",
+            )
             self.check(Config.DOWNLOAD_DIR == os.path.abspath(browsed_dir), "browsed directory applied")
 
-            for cancelled in ("", ()):                              # what Tk returns, depending on how it was closed
+            for cancelled in ("", ()):  # what Tk returns, depending on how it was closed
                 m_ask.return_value = cancelled
                 dlg._on_browse()
-                self.check(Config.DOWNLOAD_DIR == os.path.abspath(browsed_dir),
-                           f"cancelled browse ({cancelled!r}) keeps existing path")
+                self.check(
+                    Config.DOWNLOAD_DIR == os.path.abspath(browsed_dir),
+                    f"cancelled browse ({cancelled!r}) keeps existing path",
+                )
 
         # test reset to default in settings dialog
         app._on_settings()
@@ -216,8 +246,7 @@ class TestGui(unittest.TestCase):
         self.check(pump(app, lambda: not app._is_downloading, 20), "download finished")
         self.check(app._listbox.cget("state") == "normal", "list re-enabled after download")
         self.check(self.listbox_text().strip() == "", "list cleared after successful batch")
-        self.check(read_lines(Config.FAILED_FILE) == ["https://x.com/gone/status/21"],
-                   "failed URL recorded")
+        self.check(read_lines(Config.FAILED_FILE) == ["https://x.com/gone/status/21"], "failed URL recorded")
         self.check("Task complete" in app._log_box.get("1.0", "end"), "completion logged in GUI")
 
         # modal dialog: grab works (no "grab failed") and the result is returned
@@ -225,6 +254,7 @@ class TestGui(unittest.TestCase):
             for w in app.winfo_children():
                 if isinstance(w, gui.CustomMessageBox):
                     w._on_yes()
+
         app.after(400, close_box)
         res = gui.CustomMessageBox(app, "T", "msg", yes_no=True).show()
         self.check(res is True, "CustomMessageBox shows and returns result (no grab error)")
@@ -246,11 +276,12 @@ class TestGui(unittest.TestCase):
         pump(app, lambda: app._start_btn.cget("state") == "normal", 10)
         app._listbox.insert("end", "https://x.com/slow/status/40\nhttps://x.com/z/status/41\n")
         app._on_start_download()
-        self.assertTrue(pump(app, lambda: any("slow/status/40" in c for c in read_calls(base)), 10),
-                        "slow download did not start")
+        self.assertTrue(
+            pump(app, lambda: any("slow/status/40" in c for c in read_calls(base)), 10), "slow download did not start"
+        )
 
         orig_show = gui.CustomMessageBox.show
-        gui.CustomMessageBox.show = no_dialog_show      # auto-confirm the "really exit?" dialog
+        gui.CustomMessageBox.show = no_dialog_show  # auto-confirm the "really exit?" dialog
         try:
             t0 = time.time()
             app._on_closing()
@@ -258,9 +289,10 @@ class TestGui(unittest.TestCase):
             gui.CustomMessageBox.show = orig_show
         self.check(time.time() - t0 < 3, "force close is immediate")
         time.sleep(0.5)
-        self.check(read_lines(Config.PROCESSING_FILE) ==
-                   ["https://x.com/slow/status/40", "https://x.com/z/status/41"],
-                   "resume queue kept after forced close")
+        self.check(
+            read_lines(Config.PROCESSING_FILE) == ["https://x.com/slow/status/40", "https://x.com/z/status/41"],
+            "resume queue kept after forced close",
+        )
         self.check(not os.path.exists(Config.FAILED_FILE), "interrupted URL not marked failed")
         n_calls = len(read_calls(base))
         self.check(n_calls == 2, f"no yt-dlp spawned after close (calls={n_calls}: update + 1 download)")
@@ -290,8 +322,9 @@ class TestGui(unittest.TestCase):
         n_lines = int(float(app._log_box.index("end-1c")))
         self.check(n_lines <= handler.MAX_LINES, f"log box capped ({n_lines} lines)")
         self.check(len(handler._history) <= handler.MAX_LINES, f"kept records capped ({len(handler._history)})")
-        self.check(f"line-{handler.MAX_LINES + 299}" in app._log_box.get("1.0", "end"),
-                   "newest line kept after trimming")
+        self.check(
+            f"line-{handler.MAX_LINES + 299}" in app._log_box.get("1.0", "end"), "newest line kept after trimming"
+        )
         handler._write_items(app._log_box, [("x", "INFO")] * (handler.MAX_LINES + 1), replace=True)
         n_lines = int(float(app._log_box.index("end-1c")))
         self.check(n_lines == handler.KEEP_LINES, f"trimmed to KEEP_LINES lines ({n_lines})")
@@ -304,22 +337,25 @@ class TestGui(unittest.TestCase):
         new_base()
         self.app = app = gui.App()
         logger = logging.getLogger("inamber")
-        bad = (("an argument that cannot be printed", "bad: %s", (Unprintable(),)),
-               ("fewer arguments than the message needs", "bad: %s %s", ("one",)))
-        with mock.patch.object(logging.Handler, "handleError") as reported:     # logging's own report of such a record
+        bad = (
+            ("an argument that cannot be printed", "bad: %s", (Unprintable(),)),
+            ("fewer arguments than the message needs", "bad: %s %s", ("one",)),
+        )
+        with mock.patch.object(logging.Handler, "handleError") as reported:  # logging's own report of such a record
             for n, (case, message, args) in enumerate(bad):
                 logger.info(message, *args)
                 marker = f"still-working-{n}"
                 logger.info(marker)
-                self.check(pump(app, lambda marker=marker: marker in app._log_box.get("1.0", "end")),
-                           f"the lines after {case} are still shown")
+                self.check(
+                    pump(app, lambda marker=marker: marker in app._log_box.get("1.0", "end")),
+                    f"the lines after {case} are still shown",
+                )
         self.check(reported.called, "the records were reported the way logging reports them")
 
     def test_language_switch_and_persistence_across_restart(self):
         base = new_base()
         self.app = app = gui.App()
-        self.check(pump(app, lambda: app._start_btn.cget("state") == "normal", 10),
-                   "startup update finishes")
+        self.check(pump(app, lambda: app._start_btn.cget("state") == "normal", 10), "startup update finishes")
 
         # 1. Default UI is English
         self.check(Config.LANGUAGE == "en", "default language is en")
@@ -362,7 +398,12 @@ class TestGui(unittest.TestCase):
         card = [w for w in dlg._content_container.winfo_children() if isinstance(w, gui.ctk.CTkFrame)][-1]
         about_rows = [w for w in card.winfo_children() if isinstance(w, gui.ctk.CTkFrame) and w.cget("height") != 1]
         self.check(len(about_rows) == 4, "About tab has 4 rows")
-        expected_about = [("版本", gui.__version__), ("yt-dlp 引擎", "已就緒"), ("FFmpeg 轉檔器", "已就緒"), ("執行環境", "Linux")]
+        expected_about = [
+            ("版本", gui.__version__),
+            ("yt-dlp 引擎", "已就緒"),
+            ("FFmpeg 轉檔器", "已就緒"),
+            ("執行環境", "Linux"),
+        ]
         for idx, (exp_title, exp_badge) in enumerate(expected_about):
             r = about_rows[idx]
             left_frame, badge_label = r.winfo_children()[0], r.winfo_children()[1]
@@ -370,7 +411,9 @@ class TestGui(unittest.TestCase):
             self.check(len(left_frame.winfo_children()) == 1, f"row {idx} has no subtitle label")
             self.check(title_label.cget("text") == exp_title, f"row {idx} title is {exp_title}")
             self.check(badge_label.cget("text") == exp_badge, f"row {idx} badge is {exp_badge}")
-            self.check(title_label.winfo_rooty() == badge_label.winfo_rooty(), f"row {idx} title and badge vertically aligned")
+            self.check(
+                title_label.winfo_rooty() == badge_label.winfo_rooty(), f"row {idx} title and badge vertically aligned"
+            )
 
         # Also change Advanced settings and close Settings
         dlg._show_tab("Advanced")
@@ -400,15 +443,17 @@ class TestGui(unittest.TestCase):
         Config.MERGE_FORMAT = "mp4"
 
         self.app = app2 = gui.App()
-        self.check(pump(app2, lambda: app2._start_btn.cget("state") == "normal", 10),
-                   "reopened app startup update finishes")
+        self.check(
+            pump(app2, lambda: app2._start_btn.cget("state") == "normal", 10), "reopened app startup update finishes"
+        )
         self.check(Config.LANGUAGE == "zh_TW", "language setting persisted after restart")
         self.check(Config.DOWNLOAD_DIR == os.path.abspath(custom_dir), "download_dir persisted after restart")
         self.check(Config.MAX_RETRIES == 5, "max_retries persisted after restart")
         self.check(Config.MERGE_FORMAT == "mkv", "merge_format persisted after restart")
         self.check(app2._start_btn.cget("text") == "開始下載", "reopened app button remains in Chinese")
-        self.check("InAmber GUI 已啟動。" in app2._log_box.get("1.0", "end"),
-                   "reopened app execution log starts in Chinese")
+        self.check(
+            "InAmber GUI 已啟動。" in app2._log_box.get("1.0", "end"), "reopened app execution log starts in Chinese"
+        )
         app2._on_closing()
         self.app = None
 
@@ -426,8 +471,11 @@ class TestGui(unittest.TestCase):
     def test_the_fonts_stay_as_they_are_when_tk_cannot_list_them(self):
         # resolve_fonts() names the errors it takes: TclError (the display) and RuntimeError (no root window yet).
         for error in (tk.TclError("no display"), RuntimeError("no default root window")):
-            with self.subTest(error=type(error).__name__), mock.patch.object(gui.Theme, "family", "kept"), \
-                    mock.patch("tkinter.font.families", side_effect=error):
+            with (
+                self.subTest(error=type(error).__name__),
+                mock.patch.object(gui.Theme, "family", "kept"),
+                mock.patch("tkinter.font.families", side_effect=error),
+            ):
                 gui.Theme.resolve_fonts()
                 self.assertEqual(gui.Theme.family, "kept")
 
@@ -469,17 +517,20 @@ class TestOneLineLog(unittest.TestCase):
             self.app.refresh_language()
             pump(self.app, timeout=0.1)
             button = self.app._start_btn
-            self.assertEqual((self.box.winfo_rooty(), self.box.winfo_height()),
-                             (button.winfo_rooty(), button.winfo_height()), language)
+            self.assertEqual(
+                (self.box.winfo_rooty(), self.box.winfo_height()),
+                (button.winfo_rooty(), button.winfo_height()),
+                language,
+            )
             self.assertLess(self.box.winfo_rootx() + self.box.winfo_width(), button.winfo_rootx(), language)
 
     def test_it_shows_the_newest_record_and_nothing_else(self):
         self.log("first", "second")
         self.assertEqual(self.shown(), ["second"])
-        self.log("what happened\n  a detail\n  another one")      # like a traceback: its first line says what happened
+        self.log("what happened\n  a detail\n  another one")  # like a traceback: its first line says what happened
         self.assertEqual(self.shown(), ["what happened"])
         self.log("long " * 200)
-        self.assertEqual(self.text.xview()[0], 0.0)                # from its start, not scrolled to its end
+        self.assertEqual(self.text.xview()[0], 0.0)  # from its start, not scrolled to its end
         self.log("after the long one")
         self.assertEqual(self.shown(), ["after the long one"])
 
@@ -501,16 +552,16 @@ class TestOneLineLog(unittest.TestCase):
         for widget in (self.text, self.rim):
             with self.subTest(widget=widget.winfo_class()):
                 self.press(widget, 1)
-                self.assertIsNone(self.app._log_window)            # one click is not enough
-                pump(self.app, timeout=0.6)                        # longer than Tk waits for the second one
+                self.assertIsNone(self.app._log_window)  # one click is not enough
+                pump(self.app, timeout=0.6)  # longer than Tk waits for the second one
                 self.press(widget, 2)
                 window = self.app._log_window
                 self.assertTrue(gui._alive(window))
                 self.assertIn("one\ntwo", self.app._gui_handler.textboxes[-1].get("1.0", "end"))
-                self.assertFalse(self.text.tag_ranges("sel"))      # Tk's own double click selects a word
+                self.assertFalse(self.text.tag_ranges("sel"))  # Tk's own double click selects a word
                 pump(self.app, timeout=0.6)
                 self.press(widget, 2)
-                self.assertIs(self.app._log_window, window)        # still the same one
+                self.assertIs(self.app._log_window, window)  # still the same one
                 self.app.tk.call(window.protocol("WM_DELETE_WINDOW"))
                 pump(self.app, timeout=0.6)
 
@@ -529,7 +580,7 @@ class TestHeaderButtons(unittest.TestCase):
     def test_they_are_one_size_and_in_line(self):
         app, clear, settings, box = self.app, self.app._clear_btn, self.app._settings_btn, self.app._listbox
         for language in Config.SUPPORTED_LANGUAGES:
-            for width in (880, 680, 1400):                      # 680 is as narrow as the window gets
+            for width in (880, 680, 1400):  # 680 is as narrow as the window gets
                 with self.subTest(language=language, width=width):
                     Config.LANGUAGE = language
                     app.refresh_language()
@@ -572,14 +623,18 @@ class TestColoursThatSaySomething(unittest.TestCase):
     def test_only_a_failure_is_red(self):
         self.ready()
         log = logging.getLogger("inamber")
-        for write, colour in ((log.info, gui.Theme.MUTED), (log.warning, gui.Theme.MUTED), (log.error, gui.Theme.ERROR),
-                              (log.info, gui.Theme.MUTED)):
+        for write, colour in (
+            (log.info, gui.Theme.MUTED),
+            (log.warning, gui.Theme.MUTED),
+            (log.error, gui.Theme.ERROR),
+            (log.info, gui.Theme.MUTED),
+        ):
             marker = uuid.uuid4().hex
             write(marker)
             self.assertEqual(self.log_colour(marker), gui.Theme.now(colour))
         self.app._listbox.insert("end", "https://x.com/gone/status/1\n")
         self.app._on_start_download()
-        self.assertEqual(self.log_colour("Some URLs failed"), gui.Theme.now(gui.Theme.ERROR))   # shown from then on
+        self.assertEqual(self.log_colour("Some URLs failed"), gui.Theme.now(gui.Theme.ERROR))  # shown from then on
 
     def test_the_start_button_is_amber_only_when_it_can_be_pressed(self):
         button = self.app._start_btn
@@ -620,8 +675,9 @@ class TestDownloadProgress(unittest.TestCase):
     def visible(self):
         """The log or the progress, whichever is seen in the middle of the box."""
         box = self.app._log_box
-        widget = self.app.winfo_containing(box.winfo_rootx() + box.winfo_width() // 2,
-                                           box.winfo_rooty() + box.winfo_height() // 2)
+        widget = self.app.winfo_containing(
+            box.winfo_rootx() + box.winfo_width() // 2, box.winfo_rooty() + box.winfo_height() // 2
+        )
         return "progress" if str(widget).startswith(str(self.line)) else "log"
 
     def report(self, done, total, title="A title", number=1, count=1):
@@ -648,8 +704,10 @@ class TestDownloadProgress(unittest.TestCase):
 
     def test_a_batch_from_start_to_end(self):
         go_on = os.path.join(self.base, "go-on")
-        self.start_batch(f'for i in $(seq 200); do [ -e "{go_on}" ] && break; sleep 0.05; done',
-                         "https://x.com/a/status/1\nhttps://x.com/b/status/2\n")
+        self.start_batch(
+            f'for i in $(seq 200); do [ -e "{go_on}" ] && break; sleep 0.05; done',
+            "https://x.com/a/status/1\nhttps://x.com/b/status/2\n",
+        )
         self.assertEqual(self.texts(), ("Downloading (1/2): The video", "45%"))
         self.assertTrue(self.settled(0.45), self.line._bar.get())
         with open(go_on, "w"):
@@ -660,8 +718,8 @@ class TestDownloadProgress(unittest.TestCase):
 
     def test_stop_gives_the_log_back(self):
         self.start_batch("exec sleep 30", "https://x.com/a/status/1\n")
-        self.assertEqual(self.texts()[0], "Downloading: The video")             # one URL: nothing to count
-        self.app._on_start_download()                                           # the same button: Stop
+        self.assertEqual(self.texts()[0], "Downloading: The video")  # one URL: nothing to count
+        self.app._on_start_download()  # the same button: Stop
         self.assertTrue(pump(self.app, lambda: not self.app._is_downloading, 10))
         self.assertTrue(pump(self.app, lambda: self.visible() == "log", 2), "the progress stayed over the log")
         self.assertEqual(self.app._listbox.get("1.0", "end").split(), ["https://x.com/a/status/1"])
@@ -673,19 +731,21 @@ class TestDownloadProgress(unittest.TestCase):
         place = [(w.winfo_rootx(), w.winfo_rooty(), w.winfo_width(), w.winfo_height()) for w in (self.line, box)]
         self.assertEqual(place[0], place[1])
         log_text = box._textbox.winfo_rootx() + box._textbox.bbox("end - 1 lines linestart")[0]
-        self.assertEqual(self.line._label._label.winfo_rootx(), log_text)       # its text starts where the log's does
+        self.assertEqual(self.line._label._label.winfo_rootx(), log_text)  # its text starts where the log's does
 
     def test_what_it_shows(self):
-        for language, one, batch in (("en", "Downloading: T", "Downloading (2/3): T"),
-                                     ("zh_TW", "正在下載：T", "正在下載（2/3）：T")):
+        for language, one, batch in (
+            ("en", "Downloading: T", "Downloading (2/3): T"),
+            ("zh_TW", "正在下載：T", "正在下載（2/3）：T"),
+        ):
             Config.LANGUAGE = language
             self.report(999, 1000, "T")
             self.assertEqual(self.texts(), (one, "99%"))
             self.report(1000, 1000, "T", 2, 3)
             self.assertEqual(self.texts(), (batch, "100%"))
-        self.report(1100, 1000)                                 # more than yt-dlp had estimated
+        self.report(1100, 1000)  # more than yt-dlp had estimated
         self.assertEqual(self.texts()[1], "100%")
-        self.report(12_340_000, 0)                              # a live stream: nobody knows how long it gets
+        self.report(12_340_000, 0)  # a live stream: nobody knows how long it gets
         self.assertEqual((self.texts()[1], self.line._bar.get()), ("12.3 MB", 0))
 
     def test_the_bar_moves_up_smoothly_and_starts_again_at_once(self):
@@ -696,7 +756,7 @@ class TestDownloadProgress(unittest.TestCase):
         pump(self.app, lambda: seen.append(self.line._bar.get()) or seen[-1] > 0.89, 3)
         self.assertEqual(seen, sorted(seen))
         self.assertGreater(len({at for at in seen if 0.15 < at < 0.85}), 3, "the bar jumped")
-        self.report(88, 100)                                    # yt-dlp corrected its estimate
+        self.report(88, 100)  # yt-dlp corrected its estimate
         self.assertGreater(self.line._bar.get(), 0.85)
         self.assertTrue(self.settled(0.88), self.line._bar.get())
         self.report(5, 100, "The next video")
@@ -718,9 +778,15 @@ class TestDownloadProgress(unittest.TestCase):
         self.assertEqual(self.texts()[0], "Downloading: short")
 
     def test_any_title_can_be_shown(self):
-        for title in ("", "\U0001f468\u200d\U0001f469\u200d\U0001f467 \U0001f1f9\U0001f1fc \U00020bb7",    # emoji, 𠮷
-                      "\u0627\u0644\u0639\u0631\u0628\u064a\u0629 \u0e44\u0e17\u0e22", "a\x07b\u202ec\uffff\ue000",
-                      "{braces} %s [list] $x \\", "e" + "\u0301" * 150, "漢" * 200):
+        for title in (
+            "",
+            "\U0001f468\u200d\U0001f469\u200d\U0001f467 \U0001f1f9\U0001f1fc \U00020bb7",  # emoji, 𠮷
+            "\u0627\u0644\u0639\u0631\u0628\u064a\u0629 \u0e44\u0e17\u0e22",
+            "a\x07b\u202ec\uffff\ue000",
+            "{braces} %s [list] $x \\",
+            "e" + "\u0301" * 150,
+            "漢" * 200,
+        ):
             with self.subTest(title=ascii(title)):
                 self.report(1, 2, title)
                 self.assertEqual(self.line._text, f"Downloading: {title}")
@@ -737,14 +803,16 @@ class TestDownloadProgress(unittest.TestCase):
             window = self.app._log_window
             self.assertTrue(gui._alive(window), part)
             self.app.tk.call(window.protocol("WM_DELETE_WINDOW"))
-            pump(self.app, timeout=0.6)                         # longer than Tk waits for a second click
+            pump(self.app, timeout=0.6)  # longer than Tk waits for a second click
 
     def test_a_failure_while_showing_the_progress_does_not_stop_the_window(self):
         # _poll_ui() carries everything the worker thread has to say, among it that a batch is over: a loop that ends at
         # one exception leaves the window on "Stop" for good.
         carried = []
-        with mock.patch.object(self.app, "_show_progress", side_effect=RuntimeError("broken")), \
-                self.assertLogs("inamber", "ERROR") as logs:
+        with (
+            mock.patch.object(self.app, "_show_progress", side_effect=RuntimeError("broken")),
+            self.assertLogs("inamber", "ERROR") as logs,
+        ):
             for n in (1, 2):
                 self.app._call_in_ui(carried.append, n)
                 self.assertTrue(pump(self.app, lambda n=n: carried[-1:] == [n], 3), f"call {n} was never carried out")
@@ -758,8 +826,12 @@ class TestTerminationSignals(unittest.TestCase):
 
     def start_app(self, mode="default"):
         base = tempfile.mkdtemp(prefix="signal_", dir=SANDBOX)
-        child = subprocess.Popen([sys.executable, "-c", GUI_CHILD, base, TESTS_DIR, mode],
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        child = subprocess.Popen(
+            [sys.executable, "-c", GUI_CHILD, base, TESTS_DIR, mode],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
         self.addCleanup(lambda: child.poll() is None and child.kill())
         pidfile = os.path.join(base, "ytdlp.pid")
         deadline = time.time() + 30
@@ -780,7 +852,7 @@ class TestTerminationSignals(unittest.TestCase):
         while process_alive(ytdlp) and time.time() < deadline:
             time.sleep(0.05)
         self.assertFalse(process_alive(ytdlp), "yt-dlp kept running as an orphan")
-        self.assertTrue(os.path.exists(os.path.join(base, ".processing.list")))   # resumed on the next launch
+        self.assertTrue(os.path.exists(os.path.join(base, ".processing.list")))  # resumed on the next launch
 
     def test_sigterm_and_ctrl_c_stop_the_download(self):
         for sig in (signal.SIGTERM, signal.SIGINT):
@@ -813,13 +885,24 @@ class TestStaleTempFilesOfTheOtherFiles(Base):
 
     def test_the_app_removes_them_at_startup_and_nothing_else(self):
         from inamber import gui
+
         self.install_fake_tools()
         # The earlier names too: the app renames those files, so nothing else would remove what is left of them.
-        names = ("download_queue.txt", ".processing.list", "failed_urls.txt", sites.X.cookies_name,
-                 "list.txt", "failed_list.txt", "download_failed.txt")
+        names = (
+            "download_queue.txt",
+            ".processing.list",
+            "failed_urls.txt",
+            sites.X.cookies_name,
+            "list.txt",
+            "failed_list.txt",
+            "download_failed.txt",
+        )
         stale = [self.temp_file(name) for name in names]
-        kept = [self.temp_file("download_queue.txt", age=0),          # a write that is running right now
-                self.temp_file("notes.txt"), self.temp_file("download.log")]       # not files of ours
+        kept = [
+            self.temp_file("download_queue.txt", age=0),  # a write that is running right now
+            self.temp_file("notes.txt"),
+            self.temp_file("download.log"),
+        ]  # not files of ours
         app = gui.App()
         self.addCleanup(close_app, app)
         self.assertEqual([p for p in stale if os.path.exists(p)], [])
@@ -839,6 +922,7 @@ class TestAnUpdatedProjectKeepsItsQueue(Base):
 
     def test_the_old_queue_is_in_the_window_after_the_update(self):
         from inamber import gui
+
         old_failed = os.path.join(self.base, "failed_list.txt")
         atomic_write_lines(old_failed, ["https://x.com/b/status/2"])
         with mock.patch("inamber.dependencies.EnvManager.update_yt_dlp"):
@@ -850,7 +934,8 @@ class TestAnUpdatedProjectKeepsItsQueue(Base):
 
     def test_nothing_is_renamed_while_another_instance_runs(self):
         from inamber import gui
-        holder = LockManager(self.log)                     # an earlier version uses the same lock file
+
+        holder = LockManager(self.log)  # an earlier version uses the same lock file
         self.assertTrue(holder.acquire())
         self.addCleanup(holder.release)
         with mock.patch.object(gui.CustomMessageBox, "show", no_dialog_show), self.assertRaises(SystemExit):
@@ -863,12 +948,15 @@ class TestAnUpdatedProjectKeepsItsQueue(Base):
 class TestMessageBoxFitsItsText(Base):
     """The message box was fixed at 400x200: a message of six lines or more (a long folder path in an error) pushed its
     buttons out of the window. The height now follows the text and stays 200 for a short one."""
+
     LONG_PATH = "/srv/media/archive/" + "/".join(["Videos-from-the-twitter-archive-2026"] * 4)
 
     def setUp(self):
         super().setUp()
         import customtkinter as ctk
+
         from inamber import gui
+
         self.ctk, self.gui = ctk, gui
         self.install_fake_tools()
         self.app = gui.App()
@@ -883,11 +971,12 @@ class TestMessageBoxFitsItsText(Base):
 
     def test_the_buttons_stay_inside_the_window_for_a_long_message(self):
         from inamber.translations import t
+
         box = self.box(t("msg_dir_bad_name", path=self.LONG_PATH))
         buttons = next(w for w in box.winfo_children() if isinstance(w, self.ctk.CTkFrame))
-        self.assertGreaterEqual(buttons.winfo_height(), buttons.winfo_reqheight())          # not cut off
+        self.assertGreaterEqual(buttons.winfo_height(), buttons.winfo_reqheight())  # not cut off
         self.assertLessEqual(buttons.winfo_rooty() + buttons.winfo_height(), box.winfo_rooty() + box.winfo_height())
-        self.assertGreater(box.winfo_height(), 200)                                         # the window grew
+        self.assertGreater(box.winfo_height(), 200)  # the window grew
 
     def test_a_short_message_keeps_the_usual_size(self):
         box = self.box("Done.")
@@ -897,7 +986,8 @@ class TestMessageBoxFitsItsText(Base):
         # A folder path of thousands of characters (typed or pasted, longer than Linux allows) made the error box 1850 px
         # tall, its buttons below the bottom of a 1080 px screen. Such a message now scrolls in a box that fits.
         from inamber.translations import t
-        path = "/" + "/".join(["a-folder-name-that-is-rather-long"] * 150)               # about 5000 characters
+
+        path = "/" + "/".join(["a-folder-name-that-is-rather-long"] * 150)  # about 5000 characters
         message = t("msg_dir_create_failed", error=OSError(36, "File name too long", path))
         box = self.box(message)
         screen = box.winfo_screenheight()
@@ -906,12 +996,13 @@ class TestMessageBoxFitsItsText(Base):
         self.assertLessEqual(box.winfo_rooty() + box.winfo_height(), screen)
         self.assertLessEqual(buttons.winfo_rooty() + buttons.winfo_height(), screen)
         shown = [w for w in box.winfo_children() if isinstance(w, self.ctk.CTkTextbox)]
-        self.assertEqual([w.get("1.0", "end-1c") for w in shown], [message])               # all of it, to scroll
+        self.assertEqual([w.get("1.0", "end-1c") for w in shown], [message])  # all of it, to scroll
 
     def test_a_message_of_100_kb_does_not_end_the_program(self):
         # The URL list pasted into the folder field by mistake: the error quoted it all, and a window that tall made X
         # refuse it ("BadAlloc"), which ended the program.
         from inamber.translations import t
+
         message = t("msg_dir_create_failed", error=OSError(36, "File name too long", "x" * 100_000))
         box = self.box(message)
         self.assertLessEqual(box.winfo_rooty() + box.winfo_height(), box.winfo_screenheight())
@@ -919,7 +1010,6 @@ class TestMessageBoxFitsItsText(Base):
 
 @unittest.skipUnless(HAS_DISPLAY, "no display available")
 class TestStopButton(Base):
-
     def setUp(self):
         super().setUp()
         self.install_fake_tools()
@@ -927,6 +1017,7 @@ class TestStopButton(Base):
         ProcessManager.clear_cancel()
         self.addCleanup(ProcessManager.clear_cancel)
         from inamber import gui
+
         self.gui = gui
 
     def pump(self, app, cond, timeout=10):
@@ -951,9 +1042,9 @@ class TestStopButton(Base):
             self.assertEqual(app._listbox.cget("state"), "disabled")
             self.assertTrue(self.pump(app, lambda: len(self.calls()) >= 1))
 
-            app._start_btn.invoke()                                   # the same button now stops the download
+            app._start_btn.invoke()  # the same button now stops the download
             self.assertTrue(self.pump(app, lambda: not app._is_downloading), "download did not stop")
-            self.assertEqual(app._get_valid_urls(), urls)             # both URLs are back in the list
+            self.assertEqual(app._get_valid_urls(), urls)  # both URLs are back in the list
             self.assertEqual(app._start_btn.cget("text"), "Download")
             self.assertEqual(app._start_btn.cget("state"), "normal")
             self.assertFalse(os.path.exists(Config.FAILED_FILE))
@@ -971,6 +1062,7 @@ class TestLinesThatAreNotUrlsStayInTheList(Base):
         super().setUp()
         self.install_fake_tools()
         from inamber import gui
+
         with mock.patch("inamber.dependencies.EnvManager.update_yt_dlp"):
             self.app = gui.App()
         self.addCleanup(close_app, self.app, confirm=False)
@@ -990,7 +1082,7 @@ class TestLinesThatAreNotUrlsStayInTheList(Base):
         self.app._listbox.insert("end", "# for later\nhttps://x.com/ok/status/1\nhttps://x.com/someone\n")
         self.app._on_start_download()
         self.assertTrue(self.pump(lambda: not self.app._is_downloading))
-        self.assertEqual(len(self.calls()), 1)                         # only the post was downloaded
+        self.assertEqual(len(self.calls()), 1)  # only the post was downloaded
         self.assertEqual(self.lines(), ["# for later", "https://x.com/someone"])
 
     def test_a_line_starting_with_a_hash_is_a_note(self):
@@ -1017,6 +1109,7 @@ class TestUrlsOfOtherSites(Base):
         super().setUp()
         self.install_fake_tools()
         from inamber import gui
+
         with mock.patch("inamber.dependencies.EnvManager.update_yt_dlp"):
             self.app = gui.App()
         self.addCleanup(close_app, self.app, confirm=False)
@@ -1043,13 +1136,15 @@ class TestUrlsOfOtherSites(Base):
 class TestPastingOverTheQueue(Base):
     """Tk on X11 pastes next to the selected text instead of over it, and makes Ctrl+A an Emacs key (go to the start of
     the line): selecting the list and pasting a new one kept both, and the old URLs were downloaded again."""
-    OLD = ["https://x.com/old/status/1", "https://x.com/old/status/2"]
+
+    OLD: ClassVar[list[str]] = ["https://x.com/old/status/1", "https://x.com/old/status/2"]
     NEW = "https://x.com/new/status/3"
 
     def setUp(self):
         super().setUp()
         self.install_fake_tools()
         from inamber import gui
+
         with mock.patch("inamber.dependencies.EnvManager.update_yt_dlp"):
             self.app = gui.App()
         self.addCleanup(close_app, self.app, confirm=False)
@@ -1069,7 +1164,7 @@ class TestPastingOverTheQueue(Base):
         self.box.tag_add("sel", "1.0", "end")
 
     def test_ctrl_a_selects_the_whole_list(self):
-        for keys in ("Control-a", "Control-Lock-Key-A"):                   # also with Caps Lock on
+        for keys in ("Control-a", "Control-Lock-Key-A"):  # also with Caps Lock on
             with self.subTest(keys=keys):
                 self.box.tag_remove("sel", "1.0", "end")
                 self.press(keys)
@@ -1109,29 +1204,32 @@ class TestTheMenuOfTheQueueBox(Base):
         text.event_generate("<ButtonRelease-3>", x=text.winfo_width() - 3, y=text.winfo_height() - 3)
         pump(app, timeout=0.05)
         menu = app._custom_menu
-        self.assertEqual((menu.winfo_x() + menu.winfo_width(), menu.cget("corner_radius")),
-                         (app.winfo_width() - 8, gui.Theme.CORNER_RADIUS))
+        self.assertEqual(
+            (menu.winfo_x() + menu.winfo_width(), menu.cget("corner_radius")),
+            (app.winfo_width() - 8, gui.Theme.CORNER_RADIUS),
+        )
         self.assertLessEqual(menu.winfo_y() + menu.winfo_height(), app.winfo_height() - 8)
         corners = menu.cget("background_corner_colors")
-        self.assertEqual((corners[0], corners[1]), (gui.Theme.BOX_BG, gui.Theme.BG))    # in the box, and beside it
-        [item for item in menu.winfo_children() if isinstance(item, gui.ctk.CTkButton)][1].invoke()     # Clear List
+        self.assertEqual((corners[0], corners[1]), (gui.Theme.BOX_BG, gui.Theme.BG))  # in the box, and beside it
+        [item for item in menu.winfo_children() if isinstance(item, gui.ctk.CTkButton)][1].invoke()  # Clear List
         self.assertEqual((app._listbox.get("1.0", "end-1c"), gui._alive(menu)), ("", False))
 
 
 @unittest.skipUnless(HAS_DISPLAY, "no display available")
 class TestTheStartupLogCountsOnlyUrls(Base):
-    """"Loaded N unfinished URL(s)" counted every line of the saved list: two URLs and a note were reported as 3, while
+    """ "Loaded N unfinished URL(s)" counted every line of the saved list: two URLs and a note were reported as 3, while
     the header above the box said 2."""
 
     def start_with(self, *saved):
         """An app that starts with *saved* as the lines of its list, and the "Loaded" lines of its log panel."""
         from inamber import gui
+
         self.install_fake_tools()
         atomic_write_lines(Config.LIST_FILE, list(saved))
         with mock.patch("inamber.dependencies.EnvManager.update_yt_dlp"):
             app = gui.App()
         self.addCleanup(close_app, app)
-        app._gui_handler.drain()                           # what the start logged is in the panel now
+        app._gui_handler.drain()  # what the start logged is in the panel now
         return app, [line for line in app._log_box.get("1.0", "end").splitlines() if line.startswith("Loaded ")]
 
     def test_a_note_and_a_second_spelling_of_a_url_are_not_counted(self):
@@ -1139,8 +1237,8 @@ class TestTheStartupLogCountsOnlyUrls(Base):
         app, loaded = self.start_with(*saved)
         self.assertEqual(len(loaded), 1, loaded)
         self.assertTrue(loaded[0].startswith("Loaded 2 unfinished URL(s) from "), loaded)
-        self.assertIn("2 valid", app._count_label.cget("text"))                    # the same number as the header
-        self.assertEqual(app._box_lines(), saved)                                  # all shown, only not all counted
+        self.assertIn("2 valid", app._count_label.cget("text"))  # the same number as the header
+        self.assertEqual(app._box_lines(), saved)  # all shown, only not all counted
 
     def test_a_list_without_a_url_reports_none_and_stays_shown(self):
         saved = ["# for later", "# https://example.com/v/1"]
@@ -1158,7 +1256,9 @@ class TestWindowDuringTheStartupUpdate(Base):
         if not os.environ.get("DISPLAY"):
             self.skipTest("No DISPLAY available for GUI testing.")
         import customtkinter as ctk
+
         from inamber import gui
+
         self.ctk = ctk
         self.gui = gui
 

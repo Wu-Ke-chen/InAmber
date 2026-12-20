@@ -1,4 +1,5 @@
 """system.py: files, child processes, the lock, the resume queue, the log and the host environment."""
+
 import logging
 import logging.handlers
 import os
@@ -13,14 +14,27 @@ import threading
 import time
 import unittest
 import uuid
+from typing import ClassVar
 from unittest import mock
 
 from common import (
-    Base, Config, LockManager, PROJECT, ProcessManager, QueueManager, REAL_YTDLP, ShutdownRequested,
-    atomic_write_lines, process_alive, read_lines, reset_shutdown, setup_logger, write_fake_ytdlp,
+    PROJECT,
+    REAL_YTDLP,
+    Base,
+    Config,
+    LockManager,
+    ProcessManager,
+    QueueManager,
+    ShutdownRequested,
+    atomic_write_lines,
+    process_alive,
+    read_lines,
+    reset_shutdown,
+    setup_logger,
+    write_fake_ytdlp,
 )
-from inamber.system import desktop_prefers_light, host_env, rename_old_data_files
 
+from inamber.system import desktop_prefers_light, host_env, rename_old_data_files
 
 HAS_DISPLAY = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 
@@ -39,8 +53,12 @@ class TestTheLookOfTheDesktop(Base):
             return desktop_prefers_light()
 
     def test_only_a_wish_for_light_is_one(self):
-        for answer, light in (("(<<uint32 2>>,)", True), ("(<<uint32 1>>,)", False), ("(<<uint32 0>>,)", False),
-                              ("", False)):
+        for answer, light in (
+            ("(<<uint32 2>>,)", True),
+            ("(<<uint32 1>>,)", False),
+            ("(<<uint32 0>>,)", False),
+            ("", False),
+        ):
             self.assertEqual(self.ask(f"echo '{answer}'"), light, answer)
         self.assertFalse(self.ask("echo 'Error: no such interface' >&2; exit 1"))
 
@@ -48,10 +66,10 @@ class TestTheLookOfTheDesktop(Base):
         started = time.time()
         self.assertFalse(self.ask("exec sleep 30"))
         self.assertLess(time.time() - started, 5)
-        self.assertFalse(self.ask(None))                                        # no gdbus on this system
+        self.assertFalse(self.ask(None))  # no gdbus on this system
         asked = os.path.join(self.base, "asked")
         self.assertFalse(self.ask(f"touch {asked}; echo '(<<uint32 2>>,)'", DBUS_SESSION_BUS_ADDRESS=""))
-        self.assertFalse(os.path.exists(asked))                                 # no session bus: gdbus would start one
+        self.assertFalse(os.path.exists(asked))  # no session bus: gdbus would start one
 
 
 class TestResettingBetweenTests(unittest.TestCase):
@@ -62,7 +80,7 @@ class TestResettingBetweenTests(unittest.TestCase):
         for stop in (ProcessManager.cancel, ProcessManager.kill_all):
             with self.subTest(stop=stop.__name__):
                 stop()
-                with self.assertRaises(ShutdownRequested):          # CancelRequested, after a Stop, is one too
+                with self.assertRaises(ShutdownRequested):  # CancelRequested, after a Stop, is one too
                     ProcessManager.run(["true"])
                 reset_shutdown()
                 self.assertEqual(ProcessManager.run(["true"]).returncode, 0)
@@ -87,12 +105,12 @@ class TestFiles(Base):
         atomic_write_lines(real, ["old"])
         os.symlink(real, link)
         atomic_write_lines(link, ["new"])
-        self.assertTrue(os.path.islink(link))             # the link itself is kept
+        self.assertTrue(os.path.islink(link))  # the link itself is kept
         self.assertEqual(read_lines(real), ["new"])
 
     def test_atomic_write_ignores_stale_tmp(self):
         p = os.path.join(self.base, "f.txt")
-        fd = os.open(p + ".tmp", os.O_WRONLY | os.O_CREAT, 0o600)   # leftover of a crash
+        fd = os.open(p + ".tmp", os.O_WRONLY | os.O_CREAT, 0o600)  # leftover of a crash
         os.write(fd, b"garbage-garbage-garbage")
         os.close(fd)
         os.chmod(p + ".tmp", 0o600)
@@ -100,7 +118,7 @@ class TestFiles(Base):
         self.assertEqual(read_lines(p), ["a"])
         umask = os.umask(0)
         os.umask(umask)
-        self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o666 & ~umask)   # not the stale 0600
+        self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o666 & ~umask)  # not the stale 0600
 
     def test_atomic_write_concurrent_writers(self):
         p = os.path.join(self.base, "f.txt")
@@ -113,13 +131,14 @@ class TestFiles(Base):
                     atomic_write_lines(p, lines)
             except Exception as e:  # noqa: BLE001 - kept and asserted empty below (a thread cannot fail the test)
                 errors.append(e)
+
         threads = [threading.Thread(target=write, args=(pl,)) for pl in payloads]
         for t in threads:
             t.start()
         for t in threads:
             t.join()
         self.assertEqual(errors, [])
-        self.assertIn(read_lines(p), payloads)            # exactly one writer's complete content
+        self.assertIn(read_lines(p), payloads)  # exactly one writer's complete content
 
     def test_queue_manager(self):
         q = QueueManager(self.log)
@@ -216,9 +235,9 @@ class TestFiles(Base):
         a, b = LockManager(self.log), LockManager(self.log)
         self.assertTrue(a.acquire())
         self.assertFalse(b.acquire())
-        self.assertIsNone(b._lock_file)            # failed attempt must not leak the fd
+        self.assertIsNone(b._lock_file)  # failed attempt must not leak the fd
         a.release()
-        self.assertTrue(os.path.exists(Config.LOCK_FILE))          # only the lock is let go; the file stays
+        self.assertTrue(os.path.exists(Config.LOCK_FILE))  # only the lock is let go; the file stays
         self.assertTrue(b.acquire())
         b.release()
 
@@ -232,7 +251,7 @@ class TestFiles(Base):
             try:
                 LockManager(self.log).acquire()
             except RuntimeError:
-                still_open = descriptors_of_the_lock_file()      # while the error is on its way out: its frame is alive
+                still_open = descriptors_of_the_lock_file()  # while the error is on its way out: its frame is alive
             else:
                 self.fail("the error was swallowed")
         self.assertEqual(still_open, [])
@@ -240,9 +259,11 @@ class TestFiles(Base):
     def test_lock_across_processes(self):
         a = LockManager(self.log)
         self.assertTrue(a.acquire())
-        code = (f"import sys; sys.path.insert(0, {PROJECT!r}); import logging; from inamber.config import Config; from inamber.system import LockManager;"
-                f"Config.LOCK_FILE={Config.LOCK_FILE!r};"
-                "sys.exit(0 if LockManager(logging.getLogger('t')).acquire() else 3)")
+        code = (
+            f"import sys; sys.path.insert(0, {PROJECT!r}); import logging; from inamber.config import Config; from inamber.system import LockManager;"
+            f"Config.LOCK_FILE={Config.LOCK_FILE!r};"
+            "sys.exit(0 if LockManager(logging.getLogger('t')).acquire() else 3)"
+        )
         r = subprocess.run([sys.executable, "-c", code], check=False)
         self.assertEqual(r.returncode, 3)
         a.release()
@@ -253,7 +274,7 @@ class TestFiles(Base):
         lg = logging.getLogger("inamber")
         for h in list(lg.handlers):
             lg.removeHandler(h)
-            h.close()                   # one left by an earlier test may hold an open log file
+            h.close()  # one left by an earlier test may hold an open log file
         lg = setup_logger()
         self.assertTrue(any(isinstance(h, logging.handlers.RotatingFileHandler) for h in lg.handlers))
         self.assertIs(setup_logger(), lg)
@@ -274,12 +295,15 @@ class TestOldDataFileNames(Base):
         atomic_write_lines(self.old_failed, ["https://x.com/b/status/2"])
         with self.assertLogs(self.log, "INFO") as logs:
             rename_old_data_files(self.log)
-        self.assertEqual(read_lines(os.path.join(self.base, "download_queue.txt")),
-                         ["https://x.com/a/status/1", "# a note"])
+        self.assertEqual(
+            read_lines(os.path.join(self.base, "download_queue.txt")), ["https://x.com/a/status/1", "# a note"]
+        )
         self.assertEqual(read_lines(os.path.join(self.base, "failed_urls.txt")), ["https://x.com/b/status/2"])
         self.assertFalse(os.path.exists(self.old_queue) or os.path.exists(self.old_failed))
-        self.assertEqual([r.getMessage() for r in logs.records],
-                         ["Renamed list.txt to download_queue.txt.", "Renamed failed_list.txt to failed_urls.txt."])
+        self.assertEqual(
+            [r.getMessage() for r in logs.records],
+            ["Renamed list.txt to download_queue.txt.", "Renamed failed_list.txt to failed_urls.txt."],
+        )
 
     def test_the_failed_list_of_the_last_version_moves_and_wins_over_the_older_one(self):
         last = os.path.join(self.base, "download_failed.txt")
@@ -294,7 +318,7 @@ class TestOldDataFileNames(Base):
 
     def test_a_file_under_the_new_name_is_never_replaced(self):
         atomic_write_lines(self.old_queue, ["https://x.com/old/status/1"])
-        atomic_write_lines(Config.LIST_FILE, [])                       # even an empty one
+        atomic_write_lines(Config.LIST_FILE, [])  # even an empty one
         with self.assertLogs(self.log, "WARNING") as logs:
             rename_old_data_files(self.log)
         self.assertEqual(read_lines(self.old_queue), ["https://x.com/old/status/1"])
@@ -341,7 +365,7 @@ class TestOldLogName(Base):
         super().setUp()
         logger = logging.getLogger("inamber")
         saved = list(logger.handlers)
-        for handler in saved:                       # setup_logger() leaves a logger that already has handlers alone
+        for handler in saved:  # setup_logger() leaves a logger that already has handlers alone
             logger.removeHandler(handler)
 
         def restore():
@@ -350,6 +374,7 @@ class TestOldLogName(Base):
                 handler.close()
             for handler in saved:
                 logger.addHandler(handler)
+
         self.addCleanup(restore)
         self.old = os.path.join(self.base, "downloader.log")
 
@@ -398,13 +423,14 @@ class TestProcessManager(Base):
         self.assertEqual(ProcessManager._active_procs, [])
 
     def test_wait_reports_whether_it_was_stopped(self):
-        self.assertFalse(ProcessManager.wait(0.05))             # ran its time: nothing stopped it
+        self.assertFalse(ProcessManager.wait(0.05))  # ran its time: nothing stopped it
 
     def test_timeout_kills_tree(self):
         t0 = time.time()
         with self.assertRaises(subprocess.TimeoutExpired):
-            ProcessManager.run(["sh", "-c", "sleep 30 & sleep 30"], timeout=0.5,
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            ProcessManager.run(
+                ["sh", "-c", "sleep 30 & sleep 30"], timeout=0.5, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+            )
         self.assertLess(time.time() - t0, 5)
         self.assertEqual(ProcessManager._active_procs, [])
 
@@ -414,8 +440,9 @@ class TestProcessManager(Base):
         # kill return early, so the follow-up communicate() blocked until the child ended).
         t0 = time.time()
         with self.assertRaises(subprocess.TimeoutExpired):
-            ProcessManager.run(["sh", "-c", "sleep 30 & exit 0"], timeout=1,
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            ProcessManager.run(
+                ["sh", "-c", "sleep 30 & exit 0"], timeout=1, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+            )
         self.assertLess(time.time() - t0, 5)
         self.assertEqual(ProcessManager._active_procs, [])
 
@@ -424,8 +451,7 @@ class TestProcessManager(Base):
 
         def worker():
             try:
-                ProcessManager.run(["sh", "-c", "sleep 30 & exit 0"],
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                ProcessManager.run(["sh", "-c", "sleep 30 & exit 0"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                 result["r"] = "returned"
             except ShutdownRequested:
                 result["r"] = "shutdown"
@@ -434,7 +460,7 @@ class TestProcessManager(Base):
 
         t = threading.Thread(target=worker)
         t.start()
-        time.sleep(0.5)                       # leader is gone, grandchild keeps the pipes open
+        time.sleep(0.5)  # leader is gone, grandchild keeps the pipes open
         t0 = time.time()
         ProcessManager.kill_all()
         t.join(5)
@@ -472,7 +498,7 @@ class TestProcessManager(Base):
         # after kill_all no new process may be started
         with self.assertRaises(ShutdownRequested):
             ProcessManager.run(["true"])
-        self.assertTrue(ProcessManager.wait(10))   # returns immediately when shutting down
+        self.assertTrue(ProcessManager.wait(10))  # returns immediately when shutting down
 
 
 @unittest.skipIf(os.geteuid() == 0, "root ignores file permissions")
@@ -498,9 +524,13 @@ class TestUnusableLockFile(Base):
     def test_the_app_explains_it(self):
         from inamber import gui
         from inamber.translations import t
+
         error = PermissionError(13, "Permission denied", Config.LOCK_FILE)
-        with mock.patch.object(gui.LockManager, "acquire", side_effect=error), \
-                mock.patch.object(gui, "CustomMessageBox") as box, self.assertRaises(SystemExit) as exit_:
+        with (
+            mock.patch.object(gui.LockManager, "acquire", side_effect=error),
+            mock.patch.object(gui, "CustomMessageBox") as box,
+            self.assertRaises(SystemExit) as exit_,
+        ):
             gui.App()
         self.assertEqual(exit_.exception.code, 1)
         self.assertEqual(box.call_args.args[2], t("msg_lock_failed", error=error))
@@ -515,9 +545,13 @@ class TestUnusableLogFile(Base):
     def test_the_app_explains_it(self):
         from inamber import gui
         from inamber.translations import t
+
         error = PermissionError(13, "Permission denied", Config.LOG_FILE)
-        with mock.patch.object(gui, "setup_logger", side_effect=error), \
-                mock.patch.object(gui, "CustomMessageBox") as box, self.assertRaises(SystemExit) as exit_:
+        with (
+            mock.patch.object(gui, "setup_logger", side_effect=error),
+            mock.patch.object(gui, "CustomMessageBox") as box,
+            self.assertRaises(SystemExit) as exit_,
+        ):
             gui.App()
         self.assertEqual(exit_.exception.code, 1)
         self.assertEqual(box.call_args.args[2], t("msg_log_failed", error=error))
@@ -525,10 +559,12 @@ class TestUnusableLogFile(Base):
     @unittest.skipIf(os.geteuid() == 0, "root ignores file permissions")
     def test_a_log_file_that_really_cannot_be_written(self):
         import logging
+
         from inamber import gui
+
         logger = logging.getLogger("inamber")
         saved = list(logger.handlers)
-        for handler in saved:                       # setup_logger() leaves a logger that already has handlers alone
+        for handler in saved:  # setup_logger() leaves a logger that already has handlers alone
             logger.removeHandler(handler)
 
         def restore():
@@ -537,6 +573,7 @@ class TestUnusableLogFile(Base):
                 handler.close()
             for handler in saved:
                 logger.addHandler(handler)
+
         self.addCleanup(restore)
         open(Config.LOG_FILE, "w").close()
         os.chmod(Config.LOG_FILE, 0o444)
@@ -552,7 +589,7 @@ class TestHostProgramsGetTheHostsEnvironment(Base):
     them: yt-dlp, ffmpeg, xdg-open and what those start in turn (a file manager, a terminal opened from it),
     which then trusted the bundle's CA list instead of the host's, which gets updates."""
 
-    BUNDLE_VARS = {
+    BUNDLE_VARS: ClassVar[dict[str, str]] = {
         "SSL_CERT_FILE": os.path.join(sys.prefix, "etc", "cacert.pem"),
         "TCL_LIBRARY": os.path.join(sys.prefix, "lib", "tcl8.6"),
         "TK_LIBRARY": os.path.join(sys.prefix, "lib", "tk8.6"),
@@ -564,8 +601,9 @@ class TestHostProgramsGetTheHostsEnvironment(Base):
         self.bindir = os.path.join(self.base, "bin")
         os.makedirs(self.bindir)
         self.dump = os.path.join(self.base, "env.txt")
-        patcher = mock.patch.dict(os.environ, {**self.BUNDLE_VARS,
-                                               "PATH": self.bindir + os.pathsep + os.environ["PATH"]})
+        patcher = mock.patch.dict(
+            os.environ, {**self.BUNDLE_VARS, "PATH": self.bindir + os.pathsep + os.environ["PATH"]}
+        )
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -581,7 +619,7 @@ class TestHostProgramsGetTheHostsEnvironment(Base):
         return [k for k, v in self.BUNDLE_VARS.items() if f"{k}={v}" in lines]
 
     def test_yt_dlp_and_ffmpeg_do_not_inherit_them(self):
-        out = ProcessManager.run(["env"], stdout=subprocess.PIPE, text=True).stdout     # how every tool is started
+        out = ProcessManager.run(["env"], stdout=subprocess.PIPE, text=True).stdout  # how every tool is started
         self.assertEqual(self.inherited(out), [])
 
     def test_a_value_the_user_set_is_kept(self):
@@ -591,8 +629,9 @@ class TestHostProgramsGetTheHostsEnvironment(Base):
 
     def test_the_file_manager_does_not_inherit_them(self):
         from inamber import gui
+
         self.fake_host_program("xdg-open")
-        gui.SettingsDialog._on_open_folder(mock.Mock())             # the "Open" button of the download folder
+        gui.SettingsDialog._on_open_folder(mock.Mock())  # the "Open" button of the download folder
         deadline = time.time() + 10
         while not os.path.exists(self.dump) and time.time() < deadline:
             time.sleep(0.05)
@@ -613,32 +652,33 @@ class TestOrphanSweep(Base):
     def reap(self):
         for p in self.procs:
             if p.poll() is None:
-                os.killpg(p.pid, 9)                                   # bash and its sleep
+                os.killpg(p.pid, 9)  # bash and its sleep
                 p.wait()
 
     def spawn(self, command=None, **kw):
         p = subprocess.Popen(command or [Config.YT_DLP_EXE], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kw)
         self.procs.append(p)
-        time.sleep(0.2)                                               # let bash exec the script
+        time.sleep(0.2)  # let bash exec the script
         return p
 
     def test_leftover_download_is_killed(self):
-        orphan = self.spawn(start_new_session=True)                   # how ProcessManager starts its children
+        orphan = self.spawn(start_new_session=True)  # how ProcessManager starts its children
         self.assertEqual(ProcessManager.kill_orphans(Config.YT_DLP_EXE), 1)
-        self.assertLess(orphan.wait(5), 0)                            # ended by a signal
+        self.assertLess(orphan.wait(5), 0)  # ended by a signal
 
     def test_a_download_started_through_the_dynamic_loader_is_found_too(self):
         # Alpine and NixOS: yt-dlp is a script, and its program yt-dlp.bin runs as `ld.so --library-path DIR program`
         # (measured with /proc/<pid>/cmdline), so the program is not among the first two words of the command line.
         # "; true" keeps bash from replacing itself by sleep, which would drop the words that matter here.
         program = Config.YT_DLP_EXE + ".bin"
-        orphan = self.spawn(["bash", "-c", "sleep 30; true", "ld.so", "--library-path", self.base, program],
-                            start_new_session=True)
+        orphan = self.spawn(
+            ["bash", "-c", "sleep 30; true", "ld.so", "--library-path", self.base, program], start_new_session=True
+        )
         self.assertEqual(ProcessManager.kill_orphans(Config.YT_DLP_EXE, program), 1)
         self.assertLess(orphan.wait(5), 0)
 
     def test_other_processes_are_left_alone(self):
-        manual = self.spawn(preexec_fn=os.setpgrp)                    # a job of the user's shell: not a session leader
+        manual = self.spawn(preexec_fn=os.setpgrp)  # a job of the user's shell: not a session leader
         self.assertEqual(ProcessManager.kill_orphans(Config.YT_DLP_EXE), 0)
         self.assertTrue(process_alive(manual.pid))
 
@@ -663,7 +703,7 @@ class TestStoppedChildrenGetToCleanUp(Base):
 
     def child(self, on_term: str) -> str:
         """A shell script that runs *on_term* on SIGTERM, as a self-unpacking program cleans up, and otherwise waits."""
-        return f'trap \'{on_term}\' TERM; echo > "{self.ready}"; sleep 30 & wait'
+        return f"trap '{on_term}' TERM; echo > \"{self.ready}\"; sleep 30 & wait"
 
     def start(self, cmd, ready=None, **kw):
         """Runs *cmd* through ProcessManager on a thread, as a download does; returns once ready() says so."""
@@ -675,6 +715,7 @@ class TestStoppedChildrenGetToCleanUp(Base):
                 outcome["r"] = "returned"
             except ShutdownRequested as e:
                 outcome["r"] = type(e).__name__
+
         thread = threading.Thread(target=work)
         thread.start()
         ready = ready or (lambda: os.path.exists(self.ready))
@@ -699,14 +740,19 @@ class TestStoppedChildrenGetToCleanUp(Base):
 
     def test_a_timeout_lets_the_child_clean_up(self):
         with self.assertRaises(subprocess.TimeoutExpired):
-            ProcessManager.run(["sh", "-c", self.child(f'echo > "{self.marker}"; exit 1')], timeout=1,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            ProcessManager.run(
+                ["sh", "-c", self.child(f'echo > "{self.marker}"; exit 1')],
+                timeout=1,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
         self.assertTrue(os.path.exists(self.marker))
 
     def test_the_orphan_sweep_lets_a_leftover_clean_up(self):
         write_fake_ytdlp(self.child(f'echo > "{self.marker}"; exit 1'))
-        orphan = subprocess.Popen([Config.YT_DLP_EXE], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                  start_new_session=True)
+        orphan = subprocess.Popen(
+            [Config.YT_DLP_EXE], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True
+        )
         self.addCleanup(lambda: orphan.poll() is None and os.killpg(orphan.pid, signal.SIGKILL))
         deadline = time.time() + 10
         while not os.path.exists(self.ready) and time.time() < deadline:
@@ -722,7 +768,7 @@ class TestStoppedChildrenGetToCleanUp(Base):
         self.assertEqual(outcome, {"r": "CancelRequested"})
 
     def test_a_child_that_ignores_sigterm_is_killed_all_the_same(self):
-        thread, outcome = self.start(["sh", "-c", self.child("")])      # trap '' TERM: its sleep ignores it too
+        thread, outcome = self.start(["sh", "-c", self.child("")])  # trap '' TERM: its sleep ignores it too
         started = time.time()
         ProcessManager.cancel()
         thread.join(15)
@@ -734,8 +780,10 @@ class TestStoppedChildrenGetToCleanUp(Base):
         from the file name, and it is the one free text in /proc/<pid>/stat. The child writes its pid to self.ready."""
         program = os.path.join(self.base, os.fsdecode(b"odd\xffname"))
         shutil.copy("/bin/sh", program)
-        thread, outcome = self.start([program, "-c", f'trap "" TERM; echo $$ > "{self.ready}"; sleep 30 & wait'],
-                                     ready=lambda: bool(read_lines(self.ready)))
+        thread, outcome = self.start(
+            [program, "-c", f'trap "" TERM; echo $$ > "{self.ready}"; sleep 30 & wait'],
+            ready=lambda: bool(read_lines(self.ready)),
+        )
         pid = int(read_lines(self.ready)[0])
         self.addCleanup(lambda: process_alive(pid) and os.killpg(pid, signal.SIGKILL))
         return thread, outcome
@@ -765,10 +813,12 @@ class TestStoppedChildrenGetToCleanUp(Base):
 
         def unpacking():
             return any(name.startswith("_MEI") for _, dirs, _ in os.walk(tmp) for name in dirs)
-        thread, outcome = self.start([REAL_YTDLP, "--ignore-config", "--version"], ready=unpacking,
-                                     env=dict(host_env(), TMPDIR=tmp))
+
+        thread, outcome = self.start(
+            [REAL_YTDLP, "--ignore-config", "--version"], ready=unpacking, env=dict(host_env(), TMPDIR=tmp)
+        )
         self.assertTrue(unpacking(), "yt-dlp never began to unpack itself")
-        ProcessManager.cancel()                     # at once: it is still unpacking
+        ProcessManager.cancel()  # at once: it is still unpacking
         thread.join(15)
         self.assertEqual(outcome, {"r": "CancelRequested"})
         self.assertEqual(os.listdir(tmp), [])
@@ -777,9 +827,9 @@ class TestStoppedChildrenGetToCleanUp(Base):
         tmp = tempfile.mkdtemp(prefix="tmp_", dir=self.base)
         with mock.patch.object(tempfile, "tempdir", tmp):
             ours = os.path.join(tmp, ProcessManager.tmpdir_prefix() + "k1ll3d00")
-            os.makedirs(os.path.join(ours, "_MEIabc123"))           # half unpacked, its program killed with us
+            os.makedirs(os.path.join(ours, "_MEIabc123"))  # half unpacked, its program killed with us
             other_project = os.path.join(tmp, "xdl-run-0000000000-r0nn1ng0")
-            os.makedirs(other_project)                              # another copy of the program, maybe running
+            os.makedirs(other_project)  # another copy of the program, maybe running
             ProcessManager.remove_leftover_tmpdirs()
         self.assertEqual(sorted(os.listdir(tmp)), [os.path.basename(other_project)])
 
@@ -788,13 +838,16 @@ class TestStoppedChildrenGetToCleanUp(Base):
         tmp = tempfile.mkdtemp(prefix="tmp_", dir=self.base)
         listener = socket.socket()
         listener.bind(("127.0.0.1", 0))
-        listener.listen(4)                          # takes the connection and never answers: yt-dlp waits
+        listener.listen(4)  # takes the connection and never answers: yt-dlp waits
         self.addCleanup(listener.close)
         url = f"http://127.0.0.1:{listener.getsockname()[1]}/clip.mp4"
-        thread, outcome = self.start([REAL_YTDLP, "--ignore-config", "--socket-timeout", "60", "--", url],
-                                     ready=lambda: bool(os.listdir(tmp)), env=dict(host_env(), TMPDIR=tmp))
+        thread, outcome = self.start(
+            [REAL_YTDLP, "--ignore-config", "--socket-timeout", "60", "--", url],
+            ready=lambda: bool(os.listdir(tmp)),
+            env=dict(host_env(), TMPDIR=tmp),
+        )
         self.assertTrue(os.listdir(tmp), "yt-dlp never unpacked itself")
-        time.sleep(1.5)                             # unpacked, started, connected
+        time.sleep(1.5)  # unpacked, started, connected
         ProcessManager.cancel()
         thread.join(15)
         self.assertEqual(outcome, {"r": "CancelRequested"})
