@@ -44,7 +44,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "btn_open": "Open",
         "btn_default": "Default",
         "status_autosaved": "✓ Auto-saved",
-        "status_save_failed": "! Could not save settings.json. This folder is used only until the app is closed.",
+        "status_save_failed": "! Could not save settings.json. Changes last only until the app is closed.",
         "status_folder_pending": "This folder does not exist yet. Press Enter to create and use it.",
         "dlg_select_dir": "Select Download Folder",
         "section_network": "Network & Retries",
@@ -111,7 +111,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "btn_open": "開啟",
         "btn_default": "預設",
         "status_autosaved": "✓ 已自動儲存",
-        "status_save_failed": "! 無法儲存 settings.json，此資料夾只在本次執行期間有效。",
+        "status_save_failed": "! 無法儲存 settings.json，變更只在本次執行期間有效。",
         "status_folder_pending": "此資料夾尚未建立，按 Enter 即可建立並使用。",
         "dlg_select_dir": "選擇下載資料夾",
         "section_network": "網路與重試",
@@ -148,6 +148,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
 LOG_TRANSLATIONS_ZH: dict[str, str] = {
     # gui.py
     "InAmber GUI started.": "InAmber GUI 已啟動。",
+    "CustomTkinter %s has no window_dpi_scaling_dict: closed windows stay in memory.": (
+        "CustomTkinter %s 沒有 window_dpi_scaling_dict：關閉的視窗會一直留在記憶體。"
+    ),
     "Download folder: %s": "下載資料夾：%s",
     "Saved download folder not found (drive not connected?): %s": "找不到已儲存的下載資料夾（磁碟未連接？）：%s",
     "Download folder set to: %s": "下載資料夾已設定為：%s",
@@ -166,6 +169,16 @@ LOG_TRANSLATIONS_ZH: dict[str, str] = {
     "Received signal %d, closing.": "收到訊號 %d，正在關閉。",
     "Application closed.": "應用程式已關閉。",
     "Starting download task for %d URL(s).": "開始執行下載任務，共 %d 個網址。",
+    "Cannot use %s (%s): the default settings apply, and the next change of a setting replaces the file.": (
+        "無法使用 %s（%s）：改用預設設定，下次變更設定時會覆寫此檔案。"
+    ),
+    "Cannot create the download folder %s: %s": "無法建立下載資料夾 %s：%s",
+    "Cannot start xdg-open: %s": "無法啟動 xdg-open：%s",
+    "xdg-open could not open %s (exit code %d)": "xdg-open 無法開啟 %s（結束碼 %d）",
+    "Cannot start the folder chooser of the desktop: %s": "無法啟動桌面的資料夾選擇器：%s",
+    "Cannot use the folder chooser of the desktop (exit code %d): using Tk's own.": (
+        "無法使用桌面的資料夾選擇器（結束碼 %d），改用 Tk 內建的。"
+    ),
     # dependencies.py
     "✗ %s is not executable: %s": "✗ %s 無法執行：%s",
     "✓ %s is ready": "✓ %s 已就緒",
@@ -249,6 +262,7 @@ LOG_TRANSLATIONS_ZH: dict[str, str] = {
     "Cookie extraction test failed for %s: %s": "%s 的 cookie 擷取測試失敗：%s",
     "! %s not found, will attempt download as guest.": "! 找不到 %s，將以訪客身分嘗試下載。",
     "! Cannot read %s: %s": "! 無法讀取 %s：%s",
+    "! Cannot restrict %s to your user (mode 0600): %s": "! 無法將 %s 限制為僅本人可讀寫（權限 0600）：%s",
     "! %s is missing key login cookies: %s": "! %s 缺少關鍵登入 cookies：%s",
     "   %s restricts media access for guests. Most videos will fail to download.": (
         "   %s 限制訪客存取媒體，大多數影片將無法下載。"
@@ -272,6 +286,8 @@ LOG_TRANSLATIONS_ZH: dict[str, str] = {
 LOG_ARG_TRANSLATIONS_ZH: dict[str, str] = {
     ".processing.list (crash-resume) + download_queue.txt": ".processing.list（異常中斷續傳）+ download_queue.txt",
     "Please log into x.com in your browser, then restart the downloader.": "請先在瀏覽器中登入 x.com，然後重新啟動下載器。",
+    "larger than 64 KiB": "超過 64 KiB",
+    "not a JSON object": "不是 JSON 物件",
     "off": "關閉",
     "default": "系統預設",
     "light": "淺色",

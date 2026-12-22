@@ -1,5 +1,6 @@
 """cookies.py: finding the browser profile (or the cookies file) that holds the login."""
 
+import dataclasses
 import json
 import os
 import shutil
@@ -56,6 +57,11 @@ class TestCookies(Base):
         exported = os.path.join(self.base, "exported.txt")
         self.assertFalse(m._export_firefox_cookies(Path(prof) / "cookies.sqlite", exported))
         self.assertFalse(os.path.exists(exported))
+
+    def test_what_a_site_names_reaches_the_database_as_values_not_as_sql(self):
+        site = dataclasses.replace(sites.X, login_cookie="it's")
+        prof = make_firefox_profile(self.base, "p", [("it's", "1", ".x.com")])
+        self.assertTrue(BrowserCookieManager(self.log, site)._db_has_login("firefox", Path(prof) / "cookies.sqlite"))
 
     def test_firefox_xdg_detect_and_export(self):
         root = os.path.join(self.home, ".config", "mozilla", "firefox")  # Firefox 147+ layout
@@ -278,6 +284,16 @@ class TestCookies(Base):
         self.assertTrue(m.ensure_cookies())
         self.assertEqual(m.get_cookie_args(), ["--cookies", cookies_path()])
         self.assertEqual(stat.S_IMODE(os.stat(cookies_path()).st_mode), 0o600)
+
+    def test_a_cookies_file_that_cannot_be_made_private_is_named(self):
+        with open(cookies_path(), "w") as f:
+            f.write(".x.com\tTRUE\t/\tTRUE\t0\tauth_token\tA\n.x.com\tTRUE\t/\tTRUE\t0\tct0\tB\n")
+        os.chmod(cookies_path(), 0o664)
+        m = BrowserCookieManager(self.log, sites.X)
+        chmod_fails = mock.patch("inamber.cookies.os.chmod", side_effect=PermissionError("not yours"))
+        with chmod_fails, self.assertLogs(self.log, "WARNING") as logs:
+            self.assertTrue(m._check_cookies_file())  # still used
+        self.assertTrue(any("cookies.txt" in line and "not yours" in line for line in logs.output), logs.output)
 
     def test_the_probe_of_a_browser_says_no_when_yt_dlp_cannot_run_or_never_finishes(self):
         # _test_browser_cookies() names the errors it takes: anything else is a bug and must not pass for "no cookies".

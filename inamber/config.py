@@ -24,6 +24,9 @@ class Config:
     LOG_FILE = os.path.join(BASE_PATH, "download.log")
     PROCESSING_FILE = os.path.join(BASE_PATH, ".processing.list")
     SETTINGS_FILE = os.path.join(BASE_PATH, "settings.json")
+    # Why the last load_settings() did not use SETTINGS_FILE, for the log: there is no logger yet when it runs. None: it
+    # did, or there is no such file.
+    SETTINGS_PROBLEM: str | None = None
 
     # Total tries per URL, the first one included (3 = first try + 2 retries; 1 = no retry). The Settings page
     # calls it "Max Attempts"; this name and the settings.json key "max_retries" predate that wording.
@@ -126,12 +129,15 @@ class Config:
 
     @classmethod
     def load_settings(cls):
-        """Loads persistent user settings (such as custom DOWNLOAD_DIR)."""
+        """Loads persistent user settings (such as custom DOWNLOAD_DIR). A file that cannot be used changes nothing;
+        SETTINGS_PROBLEM then says why."""
+        cls.SETTINGS_PROBLEM = None
         remove_stale_temp_files(cls.SETTINGS_FILE)  # what a save that was killed mid-write left behind
         if not os.path.isfile(cls.SETTINGS_FILE):
             return
         try:
             if os.path.getsize(cls.SETTINGS_FILE) > 65536:
+                cls.SETTINGS_PROBLEM = "larger than 64 KiB"
                 return
             with open(cls.SETTINGS_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
@@ -161,11 +167,13 @@ class Config:
                 browser = data.get("other_sites_browser")
                 if isinstance(browser, str) and (browser == "" or browser in cls.SUPPORTED_BROWSERS):
                     cls.OTHER_SITES_BROWSER = browser
-        except (OSError, ValueError, RecursionError):
+            else:
+                cls.SETTINGS_PROBLEM = "not a JSON object"
+        except (OSError, ValueError, RecursionError) as e:
             # A file that cannot be read or used leaves the settings as they are; the next save replaces it. ValueError
             # covers invalid JSON or UTF-8, a number of thousands of digits and a name expanduser() cannot look up;
             # RecursionError, a file of nothing but "[" (under the size limit above), nested deeper than the stack.
-            pass
+            cls.SETTINGS_PROBLEM = f"{type(e).__name__}: {e}"
 
     @classmethod
     def save_settings(cls) -> bool:

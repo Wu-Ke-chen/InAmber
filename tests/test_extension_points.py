@@ -1,5 +1,6 @@
 """The documented extension points (see README "How to extend") really work with data only."""
 
+import dataclasses
 import unittest
 from unittest import mock
 
@@ -8,6 +9,8 @@ from common import (
     BrowserCookieManager,
     Config,
     DownloaderCore,
+    DownloadThread,
+    EnvManager,
     git_ignores,
     sites,
 )
@@ -60,6 +63,26 @@ class TestAddingASite(Base):
         first = args.index("-f")  # not necessarily the first option
         self.assertEqual(args[first : first + 2], ["-f", Config.FORMAT])
         self.assertEqual(args[-3:], ["--no-playlist", "--", "https://example.com/v/1"])
+
+    def test_a_new_site_is_given_the_javascript_runtime(self):
+        with open(Config.DENO_EXE, "w", encoding="utf-8"):
+            pass  # only its presence is looked at here
+        cmd = DownloaderCore(self.log)._base_cmd("https://example.com/v/1", [], EXAMPLE)
+        self.assertEqual(cmd[cmd.index("--js-runtimes") + 1], "deno:" + Config.DENO_EXE)
+        self.assertNotIn("(?P<id>", " ".join(cmd))  # the new id is for the pages of GENERIC: this site's ids stay
+
+    def test_a_batch_of_a_new_site_asks_for_the_javascript_runtime(self):
+        with (
+            mock.patch.object(sites, "SITES", [sites.X, EXAMPLE]),
+            mock.patch.object(EnvManager, "check_all", return_value=False) as check,  # and downloads nothing
+        ):
+            DownloadThread(["https://example.com/v/1"], lambda pending: None).run()
+        check.assert_called_once_with(js_runtime=True)
+
+    def test_a_site_whose_login_cannot_be_looked_up_is_refused(self):
+        for missing in ({"cookie_domains": ()}, {"cookies_name": ""}):
+            with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, "Example"):
+                dataclasses.replace(EXAMPLE, **missing)
 
 
 if __name__ == "__main__":

@@ -624,6 +624,15 @@ class TestTheAdvancedAndAboutPages(OpenSettings):
     def rows(self):
         return [w for w in self.walk(self.dlg._content_container) if hasattr(w, "title_label")]
 
+    def test_about_says_missing_for_an_ffmpeg_outside_the_project_folder(self):
+        os.remove(Config.FFMPEG_EXE)
+        system = os.path.join(tempfile.mkdtemp(prefix="sysbin_", dir=SANDBOX), "ffmpeg")
+        open(system, "w").close()
+        with mock.patch.object(Config, "FFMPEG_EXE", system):  # where dependencies.py points it then
+            self.dlg._show_tab("About")
+            values = [row.grid_slaves(row=0, column=1)[0].cget("text") for row in self.rows()]
+        self.assertEqual(values[2], gui.t("badge_missing"))
+
     def test_the_values_of_about_are_on_the_line_of_their_titles(self):
         def line(part):  # where the letters stand
             ascent = gui.font_info(part, "metrics", "-ascent")
@@ -947,6 +956,7 @@ class TestSettingsGuiComprehensive(unittest.TestCase):
         dlg._dir_entry.delete(0, "end")
         dlg._dir_entry.insert(0, open_target)
         with mock.patch("inamber.gui.subprocess.Popen") as m_popen:
+            m_popen.return_value.wait.return_value = 0  # it opened: the thread that waits for it has nothing to say
             dlg._on_open_folder()
             self.assertEqual(Config.DOWNLOAD_DIR, open_target)
             self.assertTrue(os.path.isdir(open_target))
@@ -1132,6 +1142,95 @@ class TestSettingsSaveFailure(Base):
         self.assertEqual(dialog._status_lbl.cget("text"), t("status_save_failed"))
         self.assertIn("Cannot save", logs.output[0])
         self.assertEqual(Config.DOWNLOAD_DIR, target)  # still used until the app is closed
+
+    @unittest.skipUnless(HAS_DISPLAY, "needs a display")
+    def test_the_failure_stays_on_the_general_tab_until_a_save_works(self):
+        from inamber import gui
+        from inamber.translations import t
+
+        self.install_fake_tools()
+        app = gui.App()
+        self.addCleanup(close_app, app)
+        app._on_settings()
+        dialog = app._settings_window
+
+        def status():
+            return dialog._status_lbl.cget("text")
+
+        with mock.patch.object(Config, "save_settings", return_value=False):
+            dialog._show_tab("Advanced")
+            dialog._on_format_change("mkv")  # fails while the line is not there
+            dialog._show_tab("General")
+            self.assertEqual(status(), t("status_save_failed"))
+            dialog._on_language_change("zh_TW")  # builds the page again
+            self.assertEqual(status(), t("status_save_failed"))
+        dialog._show_tab("Advanced")
+        dialog._show_tab("General")
+        self.assertEqual(status(), t("status_save_failed"))  # nothing has been saved since
+        dialog._on_style_change("light")
+        self.assertEqual(status(), t("status_autosaved"))
+
+
+class TestSettingsFileThatCannotBeUsed(Base):
+    """load_settings() kept the defaults without a word, and the next change overwrote the file."""
+
+    def write(self, content: str):
+        with open(Config.SETTINGS_FILE, "w") as f:
+            f.write(content)
+
+    def test_the_reason_is_kept_until_a_file_can_be_used(self):
+        cases = (("{", "JSONDecodeError"), ("x" * 65537, "larger than 64 KiB"), ("[]", "not a JSON object"))
+        for content, reason in cases:
+            with self.subTest(reason):
+                self.write(content)
+                Config.load_settings()
+                self.assertIn(reason, Config.SETTINGS_PROBLEM)
+        self.write("{}")
+        Config.load_settings()
+        self.assertIsNone(Config.SETTINGS_PROBLEM)
+
+    @unittest.skipUnless(HAS_DISPLAY, "needs a display")
+    def test_the_app_starts_and_logs_it(self):
+        self.install_fake_tools()
+        self.write("{")
+        no_update = mock.patch("inamber.dependencies.EnvManager.update_yt_dlp")
+        with no_update, self.assertLogs("inamber", "WARNING") as logs:
+            app = gui.App()
+        self.addCleanup(force_close_app, app)
+        self.assertTrue(any("JSONDecodeError" in line for line in logs.output), logs.output)
+
+
+@unittest.skipUnless(HAS_DISPLAY, "needs a display")
+class TestOpenFolderFailuresAreLogged(Base):
+    """The "Open" button did nothing, without a word, when the folder could not be made or opened."""
+
+    def open(self, **popen):
+        window = mock.Mock()  # _on_open_folder() uses the logger of the window and nothing else of it
+        with mock.patch.object(gui.subprocess, "Popen", **popen):
+            gui.SettingsDialog._on_open_folder(window)
+        return window._logger
+
+    def test_xdg_open_cannot_be_started(self):
+        logger = self.open(side_effect=FileNotFoundError("no xdg-open"))
+        self.assertIn("no xdg-open", str(logger.error.call_args))
+
+    def test_xdg_open_fails(self):
+        process = mock.Mock()
+        process.wait.return_value = 3
+        logger = self.open(return_value=process)
+        end = time.time() + 5
+        while not logger.warning.called and time.time() < end:
+            time.sleep(0.01)
+        self.assertEqual(logger.warning.call_args.args[1:], (Config.DOWNLOAD_DIR, 3))
+
+    def test_the_folder_cannot_be_made(self):
+        blocker = os.path.join(self.base, "a file")
+        open(blocker, "w").close()
+        Config.DOWNLOAD_DIR = os.path.join(blocker, "sub")
+        popen = mock.Mock()
+        logger = self.open(new=popen)
+        self.assertEqual(logger.error.call_args.args[1], Config.DOWNLOAD_DIR)
+        popen.assert_not_called()
 
 
 class TestStaleSettingsTempFiles(Base):

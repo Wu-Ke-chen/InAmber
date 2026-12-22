@@ -13,19 +13,55 @@ esac
 unset CDPATH    # with it set, cd may go somewhere else
 cd "$(dirname "$0")/.." || exit 1
 
-# The bundled runtime, prepared the way start.sh does it (keep in sync with start.sh): the stamp is written
-# last, so an interrupted unpacking starts over, and a bundle newer than the stamp means the project was updated.
+# The bundled runtime, prepared the way start.sh does it (keep in sync with start.sh): not below a path with ':', one
+# unpacking at a time (the same lock), the stamp written last, so an interrupted unpacking starts over, and a bundle
+# newer than the stamp means the project was updated.
 ARCH=$(uname -m)
 BUNDLE="bundled-runtime/linux-$ARCH.tar.gz"
 RUNTIME=".runtime/$ARCH"
+# The bundled Python finds its libraries through a colon-separated list: a ':' in the folder path splits it in two.
+case "$(pwd -P)" in
+    *:*)
+        echo "the bundled runtime cannot start below a path with ':': $(pwd -P)"
+        echo "CHECK tests=0 skipped=0 lint=n/a -> FAIL"; exit 1 ;;
+esac
 # -nt is not in the older POSIX test, but dash, bash and busybox's sh all have it.
 # shellcheck disable=SC3013
 unpacked() { [ -f "$RUNTIME/.unpacked" ] && ! [ "$BUNDLE" -nt "$RUNTIME/.unpacked" ]; }
 if ! unpacked; then
-    echo "Unpacking $BUNDLE ..."
-    rm -rf "${RUNTIME:?}"
-    if ! { mkdir -p "$RUNTIME" && tar -xzf "$BUNDLE" -C "$RUNTIME" && touch "$RUNTIME/.unpacked"; }; then
-        echo "cannot unpack $BUNDLE"; echo "CHECK tests=0 skipped=0 lint=n/a -> FAIL"; exit 1
+    # Two runs, or a run and a launch, must not unpack into the same folder together. mkdir is atomic: one takes the
+    # lock, the other waits and then finds the runtime ready. A lock whose holder is gone is taken over, as is one held
+    # for over 2 minutes.
+    LOCK="$RUNTIME.lock"
+    mkdir -p .runtime 2>/dev/null
+    mine=
+    waited=0
+    while :; do
+        if mkdir "$LOCK" 2>/dev/null; then mine=1; break; fi
+        [ -d "$LOCK" ] || break                 # nobody holds it: the folder cannot be written (said below)
+        holder=
+        read -r holder 2>/dev/null < "$LOCK/pid"
+        if { [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; } || [ "$waited" -ge 120 ]; then
+            rm -rf "$LOCK"
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+    if [ -n "$mine" ]; then
+        echo $$ > "$LOCK/pid"
+        trap 'rm -rf "$LOCK"' EXIT
+        trap 'exit 1' HUP INT TERM
+    fi
+    if ! unpacked; then                         # the one that held the lock may have done it
+        echo "Unpacking $BUNDLE ..."
+        rm -rf "${RUNTIME:?}"
+        if ! { mkdir -p "$RUNTIME" && tar -xzf "$BUNDLE" -C "$RUNTIME" && touch "$RUNTIME/.unpacked"; }; then
+            echo "cannot unpack $BUNDLE"; echo "CHECK tests=0 skipped=0 lint=n/a -> FAIL"; exit 1
+        fi
+    fi
+    if [ -n "$mine" ]; then
+        rm -rf "$LOCK"
+        trap - EXIT HUP INT TERM
     fi
 fi
 

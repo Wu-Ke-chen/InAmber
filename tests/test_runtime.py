@@ -94,6 +94,25 @@ class TestBundledRuntime(unittest.TestCase):
         self.assertNotIn("LD_LIBRARY_PATH", env)
         self.assertNotIn("LD_PRELOAD", env)
 
+    def test_what_bin_python_exports_does_not_reach_the_programs_it_starts(self):
+        # tools/build-runtime.sh writes the exports into bin/python, system.host_env() takes them out again.
+        code = (
+            "import json, os, subprocess, sys\n"
+            "from inamber.system import ProcessManager\n"
+            # bin/python exports this one only on a host without /etc/fonts: as it would there.
+            "os.environ.setdefault('FONTCONFIG_FILE', os.path.join(sys.prefix, 'etc', 'fonts.conf'))\n"
+            "child = ProcessManager.run(['env'], stdout=subprocess.PIPE, text=True).stdout.splitlines()\n"
+            "print(json.dumps([dict(os.environ), child]))\n"
+        )
+        names = {"TCL_LIBRARY", "TK_LIBRARY", "SSL_CERT_FILE", "FONTCONFIG_FILE"}
+        with mock.patch.dict(os.environ):
+            for name in names:
+                os.environ.pop(name, None)  # the bin/python the tests run on has set them for this process
+            own, child = self.run_code(code)
+        exported = {k: v for k, v in own.items() if v.startswith(self.root)}  # what points into the bundle
+        self.assertLessEqual(names, exported.keys())
+        self.assertEqual([k for k, v in exported.items() if f"{k}={v}" in child], [])
+
     def test_sys_executable_can_start_python_again(self):
         # The real interpreter needs the bundled loader, so sys.executable must be the wrapper.
         child = self.run_code(

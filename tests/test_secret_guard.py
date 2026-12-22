@@ -588,7 +588,7 @@ class TestGitignoreIsAnAllowList(unittest.TestCase):
 
 class TestSharedClaudeSettings(unittest.TestCase):
     def test_it_holds_permission_rules_only(self):
-        # The one settings.json Git may track (AGENTS.md): no "env", no "hooks", nothing else that could carry a key.
+        # The one settings.json Git may track (CLAUDE.md): no "env", no "hooks", nothing else that could carry a key.
         path = os.path.join(PROJECT, ".claude", "settings.json")
         if not os.path.exists(path):
             return  # nothing to check; passing, not skipping, on purpose

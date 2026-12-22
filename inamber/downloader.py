@@ -14,7 +14,7 @@ from .config import Config
 from .cookies import BrowserCookieManager
 from .dependencies import EnvManager
 from .file_utils import folder_problem
-from .sites import GENERIC, Site, find_site
+from .sites import GENERIC, Site, X, find_site
 from .system import (
     CancelRequested,
     ProcessManager,
@@ -205,9 +205,9 @@ class DownloaderCore:
                 os.path.dirname(Config.FFMPEG_EXE),  # project dir, or the system's (dependencies.py)
             ]
         )
-        # YouTube needs a JavaScript runtime, and yt-dlp does not look in the project folder for one. Not for X: its
-        # command line stays as it was, also with a yt-dlp too old to know the option.
-        if site is GENERIC and os.path.isfile(Config.DENO_EXE):
+        # YouTube needs a JavaScript runtime, and yt-dlp does not look in the project folder for one. Every site but X
+        # gets it: X's command line stays as it was, also with a yt-dlp too old to know the option.
+        if site and site is not X and os.path.isfile(Config.DENO_EXE):
             cmd.extend(["--js-runtimes", f"deno:{Config.DENO_EXE}"])
         if site is GENERIC:  # X numbers its posts: its file names stay as they are
             cmd.extend(_own_id_for_page_results(url))
@@ -330,13 +330,16 @@ class DownloadThread(threading.Thread):
 
     on_finish(pending) is called with the URLs that still need to be downloaded
     (empty on normal completion) unless the application is shutting down.
+    other_lines are the lines of the queue box without a supported URL (a note): they stay in download_queue.txt, during
+    the batch too, so that they survive a crash.
     on_progress(progress, number, count) is called, from some other thread, with the Progress of URL *number* of *count*
     while it is downloaded, and with None when its download has ended.
     """
 
-    def __init__(self, urls: list[str], on_finish, on_progress=lambda progress, number, count: None):
+    def __init__(self, urls: list[str], on_finish, on_progress=lambda progress, number, count: None, other_lines=()):
         super().__init__(daemon=True)
         self.urls = urls
+        self._other_lines = merge_unique(other_lines)
         self._on_finish = on_finish
         self._on_progress = on_progress
         self._logger = logging.getLogger("inamber")
@@ -359,16 +362,17 @@ class DownloadThread(threading.Thread):
             # not touched again until the batch ends, so URLs may be appended to it meanwhile.
             queue_mgr.save(urls)
             try:
-                # The GUI list (= urls) is the source of truth; keep any new external additions
+                # The GUI list (= urls and other_lines) is the source of truth; keep any new external additions
                 # that arrived since thread creation rather than wiping them out.
                 current = read_lines(Config.LIST_FILE)
                 batch_set = set(urls)
                 new_additions = [u for u in current if u not in self._stale_list and u not in batch_set]
-                if new_additions != current:  # an unchanged file is left alone (see _finish)
-                    atomic_write_lines(Config.LIST_FILE, new_additions)
-                # Successful reset means download_queue.txt now holds only clean new additions;
-                # clear stale_list so re-added URLs during download won't be discarded.
-                self._stale_list = set()
+                lines = merge_unique(self._other_lines, new_additions)
+                if lines != current:  # an unchanged file is left alone (see _finish)
+                    atomic_write_lines(Config.LIST_FILE, lines)
+                # Successful reset means download_queue.txt now holds only other_lines and clean new additions;
+                # only the former stay stale, so re-added URLs during download won't be discarded.
+                self._stale_list = set(self._other_lines)
             except OSError as e:
                 self._logger.warning("Cannot reset download_queue.txt: %s", e)
                 try:
@@ -378,7 +382,7 @@ class DownloadThread(threading.Thread):
                     pass
 
             # Deno only for a batch with a URL of another site: yt-dlp never needs it for X.
-            if not EnvManager(self._logger).check_all(js_runtime=any(find_site(u) is GENERIC for u in urls)):
+            if not EnvManager(self._logger).check_all(js_runtime=any(find_site(u) not in (None, X) for u in urls)):
                 self._logger.error("Dependencies missing, download aborted.")
                 return
 
@@ -392,7 +396,7 @@ class DownloadThread(threading.Thread):
                 self._logger.error("Cannot use the download folder %s: %s", Config.DOWNLOAD_DIR, problem[1])
                 return
 
-            # i: the URL of the loop below that core.run() is at.
+            i = 0  # the URL of the loop below that core.run() is at; 0: none yet
             core = DownloaderCore(self._logger, on_progress=lambda progress: self._on_progress(progress, i, len(urls)))
             core.prepare(urls)
             success_count = failed_count = 0
@@ -469,17 +473,18 @@ class DownloadThread(threading.Thread):
             self._logger.error("Cannot record the failed URL in failed_urls.txt (%s): %s", e, url)
 
     def _finish(self, remaining: list[str], queue_mgr: QueueManager):
-        # Hand unfinished URLs back to download_queue.txt (plus anything appended meanwhile)
-        # and retire the processing queue.
+        # Hand unfinished URLs back to download_queue.txt (plus anything appended meanwhile), followed by
+        # other_lines, and retire the processing queue.
         pending = remaining
         try:
             current = read_lines(Config.LIST_FILE)
             added = [u for u in current if u not in self._stale_list]
             pending = merge_unique(remaining, added)
+            lines = merge_unique(pending, self._other_lines)
             # Rewriting replaces the file (temp file + fsync takes milliseconds): a URL appended by
             # another program in that window would be lost, so only rewrite when something changed.
-            if pending != current:
-                atomic_write_lines(Config.LIST_FILE, pending)
+            if lines != current:
+                atomic_write_lines(Config.LIST_FILE, lines)
             queue_mgr.clear()
         except OSError as e:
             self._logger.error("Cannot update download_queue.txt: %s", e)

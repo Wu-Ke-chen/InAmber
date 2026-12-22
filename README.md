@@ -441,7 +441,8 @@ the bundle's CA list and Tcl/Tk paths that `bin/python` exports for itself (`sys
   default; use e.g. `res:720,proto:https` to limit the resolution; keep `.NB` byte limits in `OUTPUT_TEMPLATE`, see the
   comment there).
 - **Change the look**: edit `Theme` in `gui.py`.
-- **Add a browser**: add it to `Config.SUPPORTED_BROWSERS` (+ `_CHROMIUM_DIRS` in `cookies.py` for Chromium-based ones).
+- **Add a browser**: add it to `Config.SUPPORTED_BROWSERS` (+ `_CHROMIUM_DIRS` and, for its Flatpak,
+  `_CHROMIUM_FLATPAK_IDS` in `cookies.py` for Chromium-based ones).
 - **Add a kind of file to the repository** (a new folder or file type): add a `!` line for it to `.gitignore`. It is an
   allow-list, so a file nobody listed is never picked up by `git add .`; `tests/test_secret_guard.py` fails when a
   tracked file is not covered.

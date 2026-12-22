@@ -34,16 +34,22 @@ _ALIGN = {code: struct.calcsize("<" + form) for code, form in _FIXED.items()} | 
     "(": 8,
     "{": 8,
 }
+_BAD_SIGNATURE = "a message of the bus has a wrong type signature"
 
 
 def _types(signature: str):
-    """The complete types of a signature one by one: "sa{sv}u" gives "s", "a{sv}" and "u"."""
+    """The complete types of a signature one by one: "sa{sv}u" gives "s", "a{sv}" and "u". OSError where a bracket has no
+    partner, or an "a" no type of its items."""
     start = depth = 0
     for end, code in enumerate(signature, 1):
         depth += (code in "({") - (code in ")}")
+        if depth < 0:
+            break
         if code != "a" and not depth:
             yield signature[start:end]
             start = end
+    if depth or start != len(signature):
+        raise OSError(_BAD_SIGNATURE)
 
 
 def _pack(out: bytearray, kind: str, value):
@@ -71,30 +77,48 @@ def _pack(out: bytearray, kind: str, value):
             _pack(out, part, item)
 
 
+def _fits(end: int, limit: int):
+    """OSError where a length in a message goes past *limit*: a slice would just give what is there."""
+    if end > limit:
+        raise OSError("a message of the bus is cut short, or a length in it is wrong")
+
+
 def _unpack(data: bytes, at: int, kind: str, order: str):
     """The value of the type *kind* at *at* in a message, and where the next one begins."""
+    if not kind or kind[0] not in _ALIGN:
+        raise OSError(_BAD_SIGNATURE)
     code = kind[0]
     at += -at % _ALIGN[code]
     if code in _FIXED:
+        _fits(at + _ALIGN[code], len(data))
         return struct.unpack_from(order + _FIXED[code], data, at)[0], at + _ALIGN[code]
     if code in "sog":
-        size = "B" if code == "g" else "I"
-        length = struct.unpack_from(order + size, data, at)[0]
-        at += struct.calcsize(size)
+        length, at = _unpack(data, at, "y" if code == "g" else "u", order)
+        _fits(at + length + 1, len(data))
         return data[at : at + length].decode("utf-8", "replace"), at + length + 1
     if code == "v":
         inner, at = _unpack(data, at, "g", order)
+        if list(_types(inner)) != [inner]:  # a variant holds one value: of "uu" the second would be left unread
+            raise OSError(_BAD_SIGNATURE)
         return _unpack(data, at, inner, order)
     if code == "a":
+        if len(kind) < 2 or kind[1] not in _ALIGN:
+            raise OSError(_BAD_SIGNATURE)
         length, at = _unpack(data, at, "u", order)
         at += -at % _ALIGN[kind[1]]
         end, items = at + length, []
+        _fits(end, len(data))
         while at < end:
             item, at = _unpack(data, at, kind[1:], order)
             items.append(item)
+        _fits(at, end)  # an item must not reach past the end of its array
         return items, at
+    parts = list(_types(kind[1:-1]))  # a struct or an entry of a dict
+    # An empty one takes no bytes: "a()" would never reach the end of its array.
+    if not parts or kind[-1] != (")" if code == "(" else "}"):
+        raise OSError(_BAD_SIGNATURE)
     items = []
-    for part in _types(kind[1:-1]):
+    for part in parts:
         item, at = _unpack(data, at, part, order)
         items.append(item)
     return items, at
@@ -154,10 +178,15 @@ class Bus:
         head = self._read(16)
         order = "<" if head[0] == ord("l") else ">"
         body_length, serial, fields_length = struct.unpack_from(order + "III", head, 4)
+        _fits(fields_length, 1 << 26)  # the most the protocol allows for an array and for a message:
+        _fits(body_length, 1 << 27)  # a wrong length is neither allocated nor waited for
         head += self._read((fields_length + 7) // 8 * 8)  # the header is padded to 8 bytes
         fields = dict(_unpack(head, 12, "a(yv)", order)[0])
         body, values, at = self._read(body_length), [], 0
-        for part in _types(fields.get(8, "")):
+        signature = fields.get(8, "")
+        if not isinstance(signature, str):  # the header says what type its field is, and may say a wrong one
+            raise OSError(_BAD_SIGNATURE)
+        for part in _types(signature):
             value, at = _unpack(body, at, part, order)
             values.append(value)
         return head[1], serial, fields, values
@@ -204,23 +233,36 @@ def toplevel_window(window: int) -> int:
         x11 = ctypes.CDLL("libX11.so.6")
     except OSError:
         return 0
-    x11.XOpenDisplay.restype = ctypes.c_void_p
+    x11.XOpenDisplay.argtypes, x11.XOpenDisplay.restype = [ctypes.c_char_p], ctypes.c_void_p
+    x11.XSetErrorHandler.argtypes, x11.XSetErrorHandler.restype = [ctypes.c_void_p], ctypes.c_void_p
+    x11.XCloseDisplay.argtypes = x11.XFree.argtypes = [ctypes.c_void_p]
+    windows = ctypes.POINTER(ctypes.c_ulong)
+    x11.XQueryTree.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_ulong,
+        windows,
+        windows,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_uint),
+    ]
     display = x11.XOpenDisplay(None)
     if not display:
         return 0
-    display = ctypes.c_void_p(display)
     root, parent, children, count = ctypes.c_ulong(), ctypes.c_ulong(), ctypes.c_void_p(), ctypes.c_uint()
-    x11.XQueryTree(
-        display,
-        ctypes.c_ulong(window),
-        ctypes.byref(root),
-        ctypes.byref(parent),
-        ctypes.byref(children),
-        ctypes.byref(count),
-    )
-    x11.XFree(children)
-    x11.XCloseDisplay(display)
-    return parent.value
+    # Xlib's own answer to a window that is not there is to end the program with 1, which says "nothing chosen".
+    ignore = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)(lambda *error: 0)
+    previous = x11.XSetErrorHandler(ctypes.cast(ignore, ctypes.c_void_p))
+    try:
+        if not x11.XQueryTree(
+            display, window, ctypes.byref(root), ctypes.byref(parent), ctypes.byref(children), ctypes.byref(count)
+        ):
+            return 0
+        if children.value:
+            x11.XFree(children)
+        return parent.value
+    finally:
+        x11.XCloseDisplay(display)
+        x11.XSetErrorHandler(previous)
 
 
 def portal_folder(title: str, accept: str, folder: str, window: int) -> str | None:

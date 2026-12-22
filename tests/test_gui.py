@@ -24,6 +24,7 @@ from unittest import mock
 
 from common import (
     BY_HOST,
+    PROJECT,
     SANDBOX,
     Base,
     Config,
@@ -90,6 +91,7 @@ GUI_CHILD = textwrap.dedent("""\
     sys.path.insert(0, sys.argv[2])
     from common import Config, install_fake_tools, point_config_to
     base, mode = sys.argv[1], sys.argv[3]
+    note = "# for later\\n" if mode == "note" else ""
     if mode == "ignore-sigint":
         signal.signal(signal.SIGINT, signal.SIG_IGN)     # like a background job started by a script
     point_config_to(base)
@@ -107,7 +109,7 @@ GUI_CHILD = textwrap.dedent("""\
         if app._updating:
             app.after(50, start)
             return
-        app._listbox.insert("1.0", "https://x.com/u/status/1\\n")
+        app._listbox.insert("1.0", "https://x.com/u/status/1\\n" + note)
         app._on_start_download()
     app.after(50, start)
     app.mainloop()
@@ -854,6 +856,18 @@ class TestTerminationSignals(unittest.TestCase):
         self.assertFalse(process_alive(ytdlp), "yt-dlp kept running as an orphan")
         self.assertTrue(os.path.exists(os.path.join(base, ".processing.list")))  # resumed on the next launch
 
+    def test_a_note_survives_a_crash_during_a_download(self):
+        base, child, _ = self.start_app("note")
+        child.kill()  # SIGKILL: nothing of a shutdown runs, as in a crash
+        child.communicate(timeout=20)
+        point_config_to(base)
+        with mock.patch("inamber.dependencies.EnvManager.update_yt_dlp"):
+            app = gui.App()  # the next launch
+        self.addCleanup(reset_shutdown)
+        self.addCleanup(force_close_app, app)
+        lines = app._listbox.get("1.0", "end-1c").split("\n")
+        self.assertEqual(lines[:2], ["https://x.com/u/status/1", "# for later"])
+
     def test_sigterm_and_ctrl_c_stop_the_download(self):
         for sig in (signal.SIGTERM, signal.SIGINT):
             with self.subTest(signal=sig.name):
@@ -1084,6 +1098,7 @@ class TestLinesThatAreNotUrlsStayInTheList(Base):
         self.assertTrue(self.pump(lambda: not self.app._is_downloading))
         self.assertEqual(len(self.calls()), 1)  # only the post was downloaded
         self.assertEqual(self.lines(), ["# for later", "https://x.com/someone"])
+        self.assertEqual(read_lines(Config.LIST_FILE), self.lines())  # on disk too, without the window being closed
 
     def test_a_line_starting_with_a_hash_is_a_note(self):
         # How a URL is kept for later (yt-dlp's batch files have the same rule): it is neither counted nor downloaded.
@@ -1342,6 +1357,43 @@ class TestWindowDuringTheStartupUpdate(Base):
         finally:
             app._on_closing()
             app.update()
+
+
+@unittest.skipUnless(HAS_DISPLAY, "no display available")
+class TestAnotherCustomTkinterAndErrorsInCallbacks(Base):
+    """Without a bundled runtime CustomTkinter is the system's, whose private parts may differ."""
+
+    def start(self):
+        self.install_fake_tools()
+        with mock.patch("inamber.dependencies.EnvManager.update_yt_dlp"):
+            app = gui.App()
+        self.addCleanup(force_close_app, app)
+        return app
+
+    def test_the_program_loads_without_the_dict_of_window_scalings(self):
+        code = (
+            "import customtkinter as ctk\n"
+            "del ctk.ScalingTracker.window_dpi_scaling_dict\n"
+            "from inamber import gui\n"
+            "print(gui._HAS_SCALING_DICT)\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", code], cwd=PROJECT, capture_output=True, text=True, timeout=60, check=False
+        )
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, "False"), result.stderr)
+
+    def test_that_is_logged_at_the_start(self):
+        with mock.patch.object(gui, "_HAS_SCALING_DICT", False), self.assertLogs("inamber", "WARNING") as logs:
+            self.start()
+        self.assertTrue(any("window_dpi_scaling_dict" in line for line in logs.output), logs.output)
+
+    def test_an_error_in_a_callback_reaches_the_log(self):
+        app = self.start()
+        with self.assertLogs("inamber", "ERROR") as logs:
+            app.after(0, lambda: {}["missing"])
+            self.assertTrue(pump(app, lambda: logs.records))
+        self.assertIn("UI callback failed", logs.output[0])
+        self.assertIn("KeyError: 'missing'", logs.output[0])
 
 
 if __name__ == "__main__":

@@ -40,7 +40,10 @@ from .translations import LANGUAGE_LABELS, LANGUAGE_OPTIONS, format_log_entry, t
 
 # CustomTkinter keeps every window it made in this dict (window -> DPI) and never removes one: each closed Settings
 # window, message box or log window stayed in memory with all its widgets. Weak keys let a closed window go.
-ctk.ScalingTracker.window_dpi_scaling_dict = weakref.WeakKeyDictionary(ctk.ScalingTracker.window_dpi_scaling_dict)
+# A CPU without a bundled runtime runs on the system's CustomTkinter, which may have no such dict: _init_logger() says so.
+_HAS_SCALING_DICT = hasattr(ctk.ScalingTracker, "window_dpi_scaling_dict")
+if _HAS_SCALING_DICT:
+    ctk.ScalingTracker.window_dpi_scaling_dict = weakref.WeakKeyDictionary(ctk.ScalingTracker.window_dpi_scaling_dict)
 
 
 # --- Theme & widget helpers (change the look in one place) ---
@@ -969,6 +972,7 @@ class SettingsDialog(_Dialog):
         self._chooser_shield = None
         self._dir_entry = None  # widgets of the General tab: there only while that tab is displayed
         self._status_lbl = None
+        self._save_failed = False  # the last save of settings.json did not work
 
         self.grid_columnconfigure(0, weight=0, minsize=140)
         self.grid_columnconfigure(1, weight=0, minsize=1)
@@ -1004,12 +1008,20 @@ class SettingsDialog(_Dialog):
         if menu is not None and menu.winfo_exists():
             menu.set(value)
 
-    def _save_settings(self) -> bool:
+    def _save_settings(self):
         """Config.save_settings(), reporting a failure (the change then lasts only until the app closes)."""
-        if Config.save_settings():
-            return True
-        self._logger.error("Cannot save %s: the change lasts only until the app is closed.", Config.SETTINGS_FILE)
-        return False
+        self._save_failed = not Config.save_settings()
+        if self._save_failed:
+            self._logger.error("Cannot save %s: the change lasts only until the app is closed.", Config.SETTINGS_FILE)
+        self._show_save_status()
+
+    def _show_save_status(self):
+        """The line under the folder field (General tab): whether the last save worked."""
+        if _alive(self._status_lbl):
+            self._status_lbl.configure(
+                text=t("status_save_failed" if self._save_failed else "status_autosaved"),
+                text_color=Theme.ERROR if self._save_failed else Theme.HINT,
+            )
 
     def _refuse_while_downloading(self, message_key: str, undo) -> bool:
         """Settings must not change during a download: undo the edit, tell the user, return True."""
@@ -1203,10 +1215,9 @@ class SettingsDialog(_Dialog):
         self._dir_entry.bind("<FocusOut>", lambda e: self._on_focus_out())
         self._dir_entry.bind("<Return>", lambda e: self._on_save() or "break")  # "break": no line break typed
 
-        self._status_lbl = ctk.CTkLabel(
-            storage_card, text=t("status_autosaved"), font=Theme.font(10), text_color=Theme.HINT, anchor="w"
-        )
+        self._status_lbl = ctk.CTkLabel(storage_card, text="", font=Theme.font(10), anchor="w")
         self._status_lbl.pack(fill="x", padx=16, pady=(0, 12))
+        self._show_save_status()  # as the last save went, also on a page that is built again
 
         # Section 2: Interface
         lang_card = self._add_section_card("section_interface", bottom_pad=12)
@@ -1257,10 +1268,13 @@ class SettingsDialog(_Dialog):
         self._add_page_header("tab_about")
         card = self._add_section_card("section_env")
 
+        # The file in the project folder, as the README says. Not Config.FFMPEG_EXE: where ffmpeg cannot be downloaded,
+        # dependencies.py points that at the system's.
+        ffmpeg = os.path.join(Config.BASE_PATH, "ffmpeg")
         rows = [
             (t("about_version_title"), __version__),
             (t("about_ytdlp_title"), t("badge_ready") if os.path.exists(Config.YT_DLP_EXE) else t("badge_missing")),
-            (t("about_ffmpeg_title"), t("badge_ready") if os.path.exists(Config.FFMPEG_EXE) else t("badge_missing")),
+            (t("about_ffmpeg_title"), t("badge_ready") if os.path.exists(ffmpeg) else t("badge_missing")),
             (t("about_env_title"), platform.system()),
         ]
 
@@ -1308,13 +1322,8 @@ class SettingsDialog(_Dialog):
                 return False
             Config.DOWNLOAD_DIR = path
             Config.MISSING_DOWNLOAD_DIR = None  # an explicit choice replaces a folder that was missing
-            saved = self._save_settings()
+            self._save_settings()
             self._set_dir_entry(path)
-            if _alive(self._status_lbl):
-                self._status_lbl.configure(
-                    text=t("status_autosaved" if saved else "status_save_failed"),
-                    text_color=Theme.HINT if saved else Theme.ERROR,
-                )
             self._logger.info("Download folder set to: %s", Config.DOWNLOAD_DIR)
             return True
         finally:
@@ -1354,7 +1363,8 @@ class SettingsDialog(_Dialog):
                 start_new_session=True,
                 env=host_env(),
             )
-        except OSError:
+        except OSError as e:
+            self._logger.debug("Cannot start the folder chooser of the desktop: %s", e)
             return False
         self._chooser_shield = tk.Frame(self, width=1, height=1)  # gets every click, and does nothing with it
         self._chooser_shield.place(x=0, y=0)
@@ -1374,6 +1384,7 @@ class SettingsDialog(_Dialog):
         if status in (0, 1):  # a folder, or none chosen
             self._take_folder(chosen)
         else:  # the desktop has no chooser
+            self._logger.debug("Cannot use the folder chooser of the desktop (exit code %d): using Tk's own.", status)
             self._browsing = True
             self._browse_with_tk(initial)
 
@@ -1439,8 +1450,9 @@ class SettingsDialog(_Dialog):
         if not os.path.exists(folder):
             try:
                 os.makedirs(folder, exist_ok=True)
-            except OSError:
-                pass
+            except OSError as e:
+                self._logger.error("Cannot create the download folder %s: %s", folder, e)
+                return
         try:
             proc = subprocess.Popen(
                 ["xdg-open", folder],
@@ -1449,9 +1461,16 @@ class SettingsDialog(_Dialog):
                 start_new_session=True,
                 env=host_env(),
             )
-            threading.Thread(target=proc.wait, daemon=True).start()
-        except OSError:
-            pass
+        except OSError as e:
+            self._logger.error("Cannot start xdg-open: %s", e)
+            return
+
+        def report():
+            status = proc.wait()
+            if status:
+                self._logger.warning("xdg-open could not open %s (exit code %d)", folder, status)
+
+        threading.Thread(target=report, daemon=True).start()
 
     def _on_focus_out(self):
         if self._browsing or self._applying_dir:
@@ -1609,7 +1628,7 @@ class App(ctk.CTk):
             Config.LIST_FILE,
             Config.PROCESSING_FILE,
             Config.FAILED_FILE,
-            *(os.path.join(Config.BASE_PATH, site.cookies_name) for site in SITES),
+            *(os.path.join(Config.BASE_PATH, site.cookies_name) for site in SITES if site.cookies_name),
         ):
             remove_stale_temp_files(path)
 
@@ -1622,6 +1641,11 @@ class App(ctk.CTk):
         self._updating = True
         self._start_btn.configure(state="disabled", fg_color=Theme.BOX_BG, text=t("btn_checking_updates"))
         threading.Thread(target=self._startup_update, daemon=True).start()
+
+    def report_callback_exception(self, exc, value, traceback):
+        """Tk calls this for an exception in a callback (a button, an event, after()). It only printed it to stderr,
+        which start.sh sends to startup_error.log: deleted at the next launch."""
+        logging.getLogger("inamber").error("UI callback failed", exc_info=(exc, value, traceback))
 
     # --- Termination signals ---
     def _install_signal_handlers(self):
@@ -1918,10 +1942,20 @@ class App(ctk.CTk):
         logger.addHandler(self._gui_handler)
         self._logger = logger
         self._logger.info("InAmber GUI started.")
+        if not _HAS_SCALING_DICT:
+            self._logger.warning(
+                "CustomTkinter %s has no window_dpi_scaling_dict: closed windows stay in memory.", ctk.__version__
+            )
         self._logger.info("Download folder: %s", Config.DOWNLOAD_DIR)
         if Config.MISSING_DOWNLOAD_DIR:
             self._logger.warning(
                 "Saved download folder not found (drive not connected?): %s", Config.MISSING_DOWNLOAD_DIR
+            )
+        if Config.SETTINGS_PROBLEM:
+            self._logger.warning(
+                "Cannot use %s (%s): the default settings apply, and the next change of a setting replaces the file.",
+                Config.SETTINGS_FILE,
+                Config.SETTINGS_PROBLEM,
             )
 
     # --- Event Handlers ---
@@ -2087,7 +2121,8 @@ class App(ctk.CTk):
             return
 
         self._close_custom_menu()
-        # Not downloaded, but the user's: they come back into the list when the batch ends (see _reset_controls).
+        # Not downloaded, but the user's: they stay in download_queue.txt (DownloadThread) and come back into the list
+        # when the batch ends (see _reset_controls).
         self._other_lines = [line for line in self._box_lines() if not extract_urls(line)]
         self._is_downloading = True
         self._set_ui_state(downloading=True)
@@ -2096,7 +2131,12 @@ class App(ctk.CTk):
         self._logger.info("Starting download task for %d URL(s).", len(urls))
 
         ProcessManager.clear_cancel()
-        DownloadThread(urls=urls, on_finish=self._on_download_done, on_progress=self._on_download_progress).start()
+        DownloadThread(
+            urls=urls,
+            on_finish=self._on_download_done,
+            on_progress=self._on_download_progress,
+            other_lines=self._other_lines,
+        ).start()
 
     def _on_download_done(self, pending: list[str]):
         # Called from the worker thread.

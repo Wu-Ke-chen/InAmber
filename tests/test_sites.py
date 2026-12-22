@@ -111,6 +111,7 @@ class TestUrlsAsPeopleWriteThem(Base):
         # Display text shortens links ("https://t.co/AbC12…"): taken without the "…", it is another short link (or
         # another post), which can lead anywhere.
         self.assertEqual(sites.extract_urls("https://t.co/AbC12… https://x.com/u/status/12…"), [])
+        self.assertEqual(sites.extract_urls("https://x.com/u/status/1?s=2…"), [])  # also with a canonical_url
 
     def test_urls_glued_together_are_split_whatever_their_case(self):
         self.assertEqual(
@@ -241,6 +242,7 @@ class TestOtherSites(Base):
             "https://video.example/a\x00b",
             "https://video.example/a\x7fb",
             "https://youtu.be/AbC12\u2026",
+            "https://x.com/a\x00b/status/1",
             "ftp://video.example/clip.mp4",
         ):
             with self.subTest(url=url):

@@ -114,7 +114,9 @@ class TestDownloaderCore(Base):
         self.assertFalse(core.run("https://x.com/u/status/4"))
 
     def test_shutdown_during_retry_wait(self):
-        Config.RETRY_DELAY = 30
+        patcher = mock.patch.object(Config, "RETRY_DELAY", 30)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         core = DownloaderCore(self.log, {sites.X.name: self.cm})
         threading.Timer(0.5, ProcessManager.kill_all).start()
         t0 = time.time()
@@ -182,6 +184,27 @@ class TestDownloadThread(Base):
             DownloaderCore.run = orig
         self.assertEqual(self.done, [["https://x.com/new/status/77"]])
         self.assertEqual(read_lines(Config.LIST_FILE), ["https://x.com/new/status/77"])
+
+    def test_notes_stay_in_the_list_file_during_and_after_the_batch(self):
+        self.install_fake_tools()
+        notes = ["# for later", "https://x.com/someone"]
+        new = "https://x.com/new/status/7"
+        atomic_write_lines(Config.LIST_FILE, ["https://x.com/old/status/9?ok", *notes])  # "old" was deleted in the UI
+        write_fake_ytdlp(f"""\
+            cd "$(dirname "$0")"
+            cp download_queue.txt during.txt    # what a crash at this moment would leave
+            echo {new} >> download_queue.txt    # another program appends meanwhile
+            """)
+        pending, done = [], threading.Event()
+        thread = DownloadThread(
+            ["https://x.com/a/status/1"], lambda p: (pending.extend(p), done.set()), other_lines=notes
+        )
+        thread.start()
+        self.assertTrue(done.wait(30), "on_finish was never called")
+        thread.join(5)
+        self.assertEqual(read_lines(os.path.join(self.base, "during.txt")), notes)
+        self.assertEqual(pending, [new])  # the notes are not URLs to download
+        self.assertEqual(read_lines(Config.LIST_FILE), [new, *notes])
 
     def test_dependency_failure_keeps_urls(self):
         # Old bug: the GUI cleared the list even though nothing was downloaded.
@@ -384,6 +407,11 @@ class TestProgressOfADownload(BatchBase):
 
     def parse(self, *args, **kwargs):
         return downloader.Progress.parse(self.report(*args, **kwargs)[len(self.MARK) :])
+
+    def test_a_report_before_the_first_url_does_not_end_the_batch(self):
+        with mock.patch.object(DownloaderCore, "prepare", lambda core, urls: core._on_progress(None)):
+            self.assertEqual(self.run_batch(["https://x.com/ok/status/1"]), [])
+        self.assertEqual(len(self.calls()), 1)
 
     def test_it_arrives_while_yt_dlp_runs(self):
         # The fake yt-dlp goes on only when its first report has arrived: read at its end, that would never happen.
@@ -1153,12 +1181,19 @@ class TestOneBadUrlDoesNotStopTheBatch(BatchBase):
     """An exception other than OSError / CalledProcessError (NUL byte -> ValueError) aborted the batch,
     and the offending URL was put back first, so every rerun stopped at the same place."""
 
-    POISON = "https://x.com/a\x00b/status/1"  # a NUL byte reaches subprocess, which raises ValueError
+    POISON = "https://x.com/a\x00b/status/1"  # no site takes it: subprocess would raise ValueError for the NUL byte
 
     def test_rest_of_the_batch_is_downloaded_and_the_url_is_recorded(self):
         pending = self.run_batch(["https://x.com/ok/status/1", self.POISON, "https://x.com/ok/status/2"])
         self.assertEqual(len(self.calls()), 2)  # both good URLs were downloaded
         self.assertEqual(read_lines(Config.FAILED_FILE), [self.POISON])
+        self.assertEqual(pending, [])
+
+    def test_an_unexpected_error_fails_that_url_only(self):
+        urls = [f"https://x.com/ok/status/{i}" for i in (1, 2, 3)]
+        with mock.patch.object(DownloaderCore, "run", side_effect=[True, ValueError("boom"), True]):
+            pending = self.run_batch(urls)
+        self.assertEqual(read_lines(Config.FAILED_FILE), [urls[1]])
         self.assertEqual(pending, [])
 
 
@@ -1243,7 +1278,9 @@ class TestCancel(BatchBase):
         self.assertFalse(ProcessManager.is_shutting_down())  # the program itself keeps running
 
     def test_cancel_interrupts_the_wait_between_retries(self):
-        Config.RETRY_DELAY = 60
+        patcher = mock.patch.object(Config, "RETRY_DELAY", 60)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         write_fake_ytdlp(BY_HOST.replace("*slow*) sleep 30 ;;", "*slow*) echo 'ERROR: HTTP Error 500' >&2; exit 1 ;;"))
         pending, done = self.start(["https://x.com/slow/status/1"])
         self.wait_for_calls(1)

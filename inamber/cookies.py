@@ -62,15 +62,15 @@ _NOW_SQL = "CAST(strftime('%s', 'now') AS INTEGER)"
 _FIREFOX_EXPIRY_SQL = "(expiry / CASE WHEN (SELECT user_version FROM pragma_user_version) >= 16 THEN 1000 ELSE 1 END)"
 
 
-def _host_sql(column: str, domains: tuple[str, ...]) -> str:
-    """SQL condition matching cookie hosts of *domains* (and their subdomains) exactly.
+def _host_sql(column: str, domains: tuple[str, ...]) -> tuple[str, list[str]]:
+    """SQL condition matching cookie hosts of *domains* (and their subdomains) exactly, and its parameters.
 
     A plain LIKE '%x.com%' would also match unrelated sites such as netflix.com,
     dropbox.com or box.com and leak their session cookies into cookies.txt.
     """
-    exact = ", ".join(f"'{d}', '.{d}'" for d in domains)
-    subs = " OR ".join(f"{column} LIKE '%.{d}'" for d in domains)
-    return f"({column} IN ({exact}) OR {subs})"
+    exact = [host for d in domains for host in (d, f".{d}")]
+    subs = " OR ".join(f"{column} LIKE ?" for _ in domains)
+    return f"({column} IN ({', '.join('?' * len(exact))}) OR {subs})", exact + [f"%.{d}" for d in domains]
 
 
 class BrowserCookieManager:
@@ -162,8 +162,8 @@ class BrowserCookieManager:
         return str(parent)
 
     @staticmethod
-    def _query_copy(db_path: Path, sql: str) -> list[tuple]:
-        """Runs *sql* on a private copy of the (possibly locked) browser database.
+    def _query_copy(db_path: Path, sql: str, params: list[str] | tuple = ()) -> list[tuple]:
+        """Runs *sql* with *params* on a private copy of the (possibly locked) browser database.
 
         The db and its -wal cannot be copied atomically; if the browser checkpoints in
         between, the pair is inconsistent ("malformed"), so take the snapshot again.
@@ -180,7 +180,7 @@ class BrowserCookieManager:
                     shutil.copyfile(wal, tmp_db + "-wal")
                 conn = sqlite3.connect(tmp_db)
                 try:
-                    return conn.execute(sql).fetchall()
+                    return conn.execute(sql, params).fetchall()
                 except sqlite3.DatabaseError as e:
                     if "malformed" not in str(e) or attempt == _SNAPSHOT_TRIES:
                         raise
@@ -200,13 +200,10 @@ class BrowserCookieManager:
             # 1601-01-01 (11644473600 s before 1970); 0 is a session cookie.
             table, column = "cookies", "host_key"
             unexpired = f"(expires_utc = 0 OR expires_utc > ({_NOW_SQL} + 11644473600) * 1000000)"
-        sql = (
-            f"SELECT COUNT(*) FROM {table} "
-            f"WHERE {_host_sql(column, self.site.cookie_domains)} "
-            f"AND name = '{self.site.login_cookie}' AND {unexpired}"
-        )
+        hosts, params = _host_sql(column, self.site.cookie_domains)
+        sql = f"SELECT COUNT(*) FROM {table} WHERE {hosts} AND name = ? AND {unexpired}"
         try:
-            return self._query_copy(db_path, sql)[0][0] > 0
+            return self._query_copy(db_path, sql, [*params, self.site.login_cookie])[0][0] > 0
         except (sqlite3.Error, OSError, IndexError) as e:
             self._logger.debug("Cannot inspect %s: %s", db_path, e)
             return False
@@ -239,6 +236,7 @@ class BrowserCookieManager:
         return f"{browser}:{profile}" if profile else browser
 
     def _read_firefox_cookies(self, db_path: Path) -> list[tuple]:
+        hosts, params = _host_sql("host", self.site.cookie_domains)
         return self._query_copy(
             db_path,
             "SELECT host, "
@@ -246,7 +244,8 @@ class BrowserCookieManager:
             "path, "
             "CASE WHEN isSecure THEN 'TRUE' ELSE 'FALSE' END, "
             f"COALESCE({_FIREFOX_EXPIRY_SQL}, 0), name, value "  # a cookies file counts seconds
-            f"FROM moz_cookies WHERE {_host_sql('host', self.site.cookie_domains)}",
+            f"FROM moz_cookies WHERE {hosts}",
+            params,
         )
 
     def _export_firefox_cookies(self, db_path: Path, path: str) -> bool:
@@ -412,8 +411,8 @@ class BrowserCookieManager:
         try:
             if os.stat(path).st_mode & 0o077:
                 os.chmod(path, 0o600)
-        except OSError:
-            pass
+        except OSError as e:
+            self._logger.warning("! Cannot restrict %s to your user (mode 0600): %s", name, e)
 
         try:
             with open(path, "r", encoding="utf-8") as f:

@@ -123,6 +123,7 @@ def point_config_to(base):
     Config.LOG_FILE = os.path.join(base, "download.log")
     Config.PROCESSING_FILE = os.path.join(base, ".processing.list")
     Config.SETTINGS_FILE = os.path.join(base, "settings.json")
+    Config.SETTINGS_PROBLEM = None
     Config.FFMPEG_ARCHIVE = os.path.join(base, "_ffmpeg_temp.tar.xz")
     Config.DENO_EXE = os.path.join(base, "deno")
     Config.DENO_ARCHIVE = os.path.join(base, "_deno_temp.zip")
@@ -130,7 +131,11 @@ def point_config_to(base):
     Config.FFMPEG_URL = "http://127.0.0.1:9/ffmpeg.tar.xz"
     Config.DENO_URL = "http://127.0.0.1:9/deno.zip"
     Config.HTTP_TIMEOUT = 3
+    Config.COOKIE_TEST_TIMEOUT = 90
+    Config.UPDATE_TIMEOUT = 300
+    Config.TOOL_CHECK_TIMEOUT = 60
     Config.MAX_RETRIES = 3
+    Config.RETRY_DELAY = 5
     Config.MERGE_FORMAT = "mp4"
     Config.LANGUAGE = "en"
     Config.STYLE = "dark"  # the default would ask the desktop the tests run on

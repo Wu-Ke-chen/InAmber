@@ -48,16 +48,21 @@ class Site:
     login_hint: str = ""  # actionable remediation advice displayed to the user
     ytdlp_format: str | None = None  # yt-dlp's -f for this site; None: Config.FORMAT
 
+    def __post_init__(self):
+        # Browsers are searched for login_cookie on cookie_domains, and what is found is kept in cookies_name.
+        if self.login_cookie and not (self.cookie_domains and self.cookies_name):
+            raise ValueError(f"Site {self.name!r}: a login_cookie needs cookie_domains and cookies_name")
+
     def matches(self, url: str) -> bool:
         """True if this site can download *url*."""
         # A scheme or host in capitals is the same URL (typed, or capitalised by a phone); url_prefixes are lowercase.
-        if not url.lower().startswith(self.url_prefixes):
+        # No downloadable URL has a character of _NOT_IN_A_URL, whatever the site says.
+        if not url.lower().startswith(self.url_prefixes) or _NOT_IN_A_URL.search(url):
             return False
         if self.canonical_url is not None:
             return self.canonical_url.match(url) is not None
-        # Nothing tells which of its URLs such a site can download: any with a host, but none with a character that no
-        # downloadable URL has. (Not checked with a canonical_url, which decides by itself: X's is not changed.)
-        return bool(_hostname(url)) and not _NOT_IN_A_URL.search(url)
+        # Nothing tells which of its URLs such a site can download: any with a host.
+        return bool(_hostname(url))
 
     def claims(self, url: str) -> bool:
         """True if *url* is on a host of url_prefixes or a subdomain of one (x.com, pic.x.com, t.co): a page there that

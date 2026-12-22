@@ -4,9 +4,11 @@ kdialog; Settings runs it beside the window. The portal is played by this file, 
 """
 
 import contextlib
+import io
 import os
 import shlex
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -203,6 +205,67 @@ class TestWithThePortal(Helper):
         self.assertEqual(self.run_helper(), (0, b"/from/zenity"))
 
 
+class TestMessagesWithWrongLengths(Base):
+    def test_a_value_is_not_read_past_the_end_of_the_message_or_of_its_array(self):
+        for data, kind in (
+            (struct.pack("<I", 10) + b"abc\0", "s"),  # a string longer than the message
+            (struct.pack("<I", 3) + b"abc", "s"),  # cut off before its final NUL
+            (b"\x09u\0", "g"),  # the same for a signature
+            (struct.pack("<III", 6, 1, 2), "au"),  # an item that reaches past the end of its array
+            (b"\x01\x02", "u"),  # a number that is cut off
+            (struct.pack("<I", 8) + b"\x01\x02\x03\x04", "au"),  # an array longer than the message
+            (struct.pack("<I", 0), "a{sv}"),  # cut off before the padding, which an empty array has too
+            (struct.pack("<I4x", 4) + b"xxxx", "a()"),  # empty structs: reading them would never reach the end
+            (bytes(8), "{}"),
+            (bytes(8), "(u"),  # a bracket without its partner, or with that of the other kind
+            (bytes(8), "(u}"),
+            (bytes(8), "(a)"),  # an "a" without the type of its items
+            (bytes(8), "a"),
+            (bytes(8), "z"),  # no such type
+            (bytes(8), ""),
+            (b"\x02u)\0" + bytes(4), "v"),  # a signature with a bracket too many
+            (b"\x02uu\0" + bytes(8), "v"),  # a variant of two values: the second would be left unread
+        ):
+            with self.subTest(data=data, kind=kind), self.assertRaisesRegex(OSError, "wrong"):
+                chooser._unpack(data, 0, kind, "<")
+
+    def test_a_length_beyond_what_the_protocol_allows_is_refused_before_it_is_read(self):
+        for body, fields in (((1 << 27) + 1, 0), (0, (1 << 26) + 1)):
+            bus = chooser.Bus.__new__(chooser.Bus)  # no connection: only what receive() reads
+            bus._input = io.BytesIO(struct.pack("<4BIII", ord("l"), 4, 0, 1, body, 1, fields))
+            with self.subTest(body=body, fields=fields), self.assertRaisesRegex(OSError, "wrong"):
+                bus.receive()
+
+    def test_a_signature_field_that_holds_no_signature(self):
+        bus = chooser.Bus.__new__(chooser.Bus)
+        header = struct.pack("<4BIII", ord("l"), 2, 0, 1, 0, 1, 8)  # no body, 8 bytes of fields
+        bus._input = io.BytesIO(header + b"\x08\x01u\0" + struct.pack("<I", 5))  # field 8 holds a number
+        with self.assertRaisesRegex(OSError, "wrong"):
+            bus.receive()
+
+
+@unittest.skipUnless(HAS_DISPLAY, "no display available")
+class TestTheWindowTheChooserIsTiedTo(Base):
+    def ask(self, window: int) -> tuple[int, bytes, bytes]:
+        """toplevel_window() in a process of its own: Xlib can end the one that asks it."""
+        code = f"from inamber import chooser; print(chooser.toplevel_window({window}))"
+        run = subprocess.run(
+            [sys.executable, "-B", "-c", code], cwd=PROJECT, capture_output=True, timeout=60, check=False
+        )
+        return run.returncode, run.stdout.strip(), run.stderr
+
+    def test_the_wrapper_of_a_window_of_tk(self):
+        root = gui.tk.Tk()
+        self.addCleanup(root.destroy)
+        root.update()
+        status, parent, errors = self.ask(root.winfo_id())
+        self.assertEqual((status, errors), (0, b""))
+        self.assertNotIn(int(parent), (0, root.winfo_id()))
+
+    def test_a_window_that_is_not_there(self):
+        self.assertEqual(self.ask(0x1FFFFFF0), (0, b"0", b""))
+
+
 # What Settings runs in place of chooser.py: it says how it was started, waits for the answer of the test, and has a
 # program of its own, like the helper its zenity.
 FAKE_CHOOSER = textwrap.dedent("""\
@@ -283,6 +346,17 @@ class TestBrowseInTheSettingsWindow(Base):
             self.answer(2)
         self.assertEqual(tk_chooser.call_args.kwargs["initialdir"], self.base)
         self.assertEqual((Config.DOWNLOAD_DIR, self.dlg._browsing), (self.target, False))
+
+    def test_falling_back_to_tks_chooser_is_logged(self):
+        with mock.patch.object(gui.filedialog, "askdirectory", return_value=""):
+            with self.assertLogs("inamber", "DEBUG") as logs:
+                self.browse()
+                self.answer(2)
+            self.assertTrue(any("exit code 2" in line for line in logs.output), logs.output)
+            no_start = mock.patch.object(gui.subprocess, "Popen", side_effect=OSError("no interpreter"))
+            with no_start, self.assertLogs("inamber", "DEBUG") as logs:
+                self.dlg._on_browse()
+            self.assertTrue(any("no interpreter" in line for line in logs.output), logs.output)
 
     def test_closing_the_window_or_the_program_ends_the_chooser_and_what_it_started(self):
         errors = []
