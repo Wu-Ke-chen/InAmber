@@ -1,4 +1,4 @@
-# X-Downloader .gitignore: an ALLOW-LIST. Everything is ignored unless a "!" line below lists it.
+# InAmber .gitignore: an ALLOW-LIST. Everything is ignored unless a "!" line below lists it.
 #
 # Why: a deny-list can only name the files somebody thought of (cookies.txt, settings.json ...). A cookie
 # export called x.com_cookies.txt, a .env, a screenshot or a log slipped through, and "git add ." would have
@@ -9,15 +9,16 @@
 # not covered here, and when a file of an unknown kind would be picked up.
 #
 # What the program writes into this folder, all ignored by the first rule: cookies.txt and cookies_<domain>.txt
-# (session tokens!), settings.json, list.txt, failed_list.txt, *.log, .processing.list, downloader.lock, the
-# downloaded videos, yt-dlp and ffmpeg (auto-downloaded), .runtime/ (the unpacked runtime) and .tmp/.
+# (session tokens!), settings.json, download_queue.txt, failed_urls.txt, *.log, .processing.list,
+# downloader.lock, the downloaded videos, yt-dlp and ffmpeg (auto-downloaded), .runtime/ (the unpacked runtime)
+# and .tmp/.
 /*
 
 !/.gitignore
-
-!/start_gui.sh
+!/start.sh
 !/LICENSE*
 !/requirements.txt
+!/pyproject.toml
 !/*.md
 
 # Folders are allowed, but inside them only these kinds of file.
@@ -33,8 +34,6 @@
 !/docs/images/
 /docs/images/*
 !/docs/images/*.png
-
-
 
 !/tests/
 /tests/*
@@ -54,8 +53,3 @@
 # Publish: the agent rules stay in the private development repo. These two lines keep them out of "git add" when a local copy is recreated.
 /AGENTS.md
 /CLAUDE.md
-
-!/start.sh
-
-!/start.sh
-!/pyproject.toml
