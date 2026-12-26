@@ -300,6 +300,37 @@ class TestGui(unittest.TestCase):
         self.check(n_calls == 2, f"no yt-dlp spawned after close (calls={n_calls}: update + 1 download)")
 
     # ------------------------------------------------------------------
+    def test_closing_mid_download_waits_until_the_leftovers_are_gone(self):
+        # The download thread dies with the program, and what a segmented download leaves behind resumes into a broken
+        # video: closing waits until that is deleted.
+        base = new_base()
+        write_fake_ytdlp("""\
+            case " $* " in *" -U "*) exit 0 ;; esac
+            cd "$(dirname "$0")"
+            printf '[hlsnative] Total fragments: 60\\n[download] Destination: %s/v.mp4\\n' "$PWD"
+            touch v.mp4.ytdl v.mp4.part
+            exec sleep 30
+            """)
+        part = os.path.join(base, "v.mp4.part")
+        self.app = app = gui.App()
+        pump(app, lambda: app._start_btn.cget("state") == "normal", 10)
+        app._listbox.insert("end", "https://x.com/u/status/40\n")
+        app._on_start_download()
+        self.assertTrue(pump(app, lambda: os.path.exists(part), 10), "the download did not start")
+        delete = downloader._remove_segmented_leftovers
+
+        def slow_delete(*args):
+            time.sleep(1)  # the window is gone long before that
+            delete(*args)
+
+        with (
+            mock.patch.object(downloader, "_remove_segmented_leftovers", slow_delete),
+            mock.patch.object(gui.CustomMessageBox, "show", no_dialog_show),
+        ):
+            app._on_closing()
+        self.assertFalse(os.path.exists(part))
+
+    # ------------------------------------------------------------------
     def test_second_instance_refused(self):
         new_base()
         holder = LockManager(logging.getLogger("t"))

@@ -88,7 +88,9 @@ class TestDownloaderCore(Base):
         self.assertIn("-P", args)
         self.assertEqual(args[args.index("-P") + 1], self.base)
         self.assertIn("%(id)s", args[args.index("-o") + 1])
-        self.assertEqual(args[-2:], ["--", "https://x.com/u/status/1"])
+        self.assertIn("--abort-on-unavailable-fragments", args)
+        # Every video of the post, and at most 8 of a list a link leads to.
+        self.assertEqual(args[-5:], ["--yes-playlist", "-I", ":8", "--", "https://x.com/u/status/1"])
 
     def test_x_keeps_its_own_format(self):
         # X serves every resolution as one progressive mp4, which this format takes first (no merge, no HLS).
@@ -759,6 +761,26 @@ class TestOtherSites(FakeToolsBase):
         self.assertEqual(args[args.index("-f") + 1], Config.FORMAT)
         self.assertEqual([a for a in args if a.startswith("--cookies")], [])
 
+    def test_what_may_have_been_left_out_is_said(self):
+        # One video of several at a URL of another site; the videos past the 8th of a list an X link leads to.
+        x, other = "https://x.com/u/status/1", "https://video.example/v/1"
+        for url, line, said in (
+            (other, "[youtube] Downloading just the video abc because of --no-playlist", "Only one video"),
+            (x, "[youtube:tab] Playlist p: Downloading 8 items of 12", "At most 8 video(s)"),
+            (x, "[youtube:tab] Playlist p: Downloading 8 items", "At most 8 video(s)"),
+            (x, "[twitter] Playlist p: Downloading 8 items of 8", None),
+            (x, "[twitter] Playlist p: Downloading 4 items of 4", None),
+            (other, "[youtube:tab] Playlist p: Downloading 8 items", None),
+        ):
+            with self.subTest(url=url, line=line):
+                write_fake_ytdlp(f'echo "{line}"')
+                with self.assertLogs(self.log, "INFO") as logs:
+                    self.assertTrue(self.core.run(url))
+                warnings = [entry for entry in logs.output if entry.startswith("WARNING")]
+                self.assertEqual(len(warnings), 1 if said else 0, warnings)
+                if said:
+                    self.assertIn(said, warnings[0])
+
     def test_the_browser_chosen_for_other_sites_is_for_them_only(self):
         write_fake_ytdlp("""\
             echo "$@" >> "$(dirname "$0")/calls.log"
@@ -991,6 +1013,61 @@ class TestOtherFilesAreNeverDeleted(FakeToolsBase):
         self.assertEqual(len(self.calls()), Config.MAX_RETRIES)
         for name in names:
             self.assertTrue(os.path.exists(os.path.join(self.base, name)), name)
+
+
+class TestLeftoversOfSegmentedDownloads(FakeToolsBase):
+    """yt-dlp resumes a segmented (HLS, DASH) download by its own note of how far it came. After a full disk or a stop
+    that note can be wrong: the video then has parts missing or double, and counts as downloaded."""
+
+    URL = "https://x.com/u/status/1"
+    ALL = ("other.mp4.part", "v.mp4.part", "v.mp4.part-Frag3", "v.mp4.part-Frag4.part", "v.mp4.ytdl")
+
+    def fake(self, ending, fragments="60", part="touch v.mp4.part"):
+        """yt-dlp's two lines as it starts a segmented file, that file's leftovers (and another's), then *ending*."""
+        write_fake_ytdlp(f"""\
+            cd "$(dirname "$0")"
+            printf '[hlsnative] Total fragments: {fragments}\\n[download] Destination: %s/v.mp4\\n' "$PWD"
+            {part}
+            touch v.mp4.ytdl v.mp4.part-Frag3 v.mp4.part-Frag4.part other.mp4.part
+            {ending}
+            """)
+
+    def left(self):
+        return sorted(name for name in os.listdir(self.base) if name.startswith(("v.mp4", "other")))
+
+    def test_a_failed_run_takes_its_leftovers_and_nothing_else(self):
+        self.fake("exit 1")
+        self.assertFalse(self.core.run(self.URL))
+        self.assertEqual(self.left(), ["other.mp4.part"])
+
+    def test_so_does_a_stop(self):
+        ProcessManager.clear_cancel()
+        self.addCleanup(ProcessManager.clear_cancel)
+        self.fake("sleep 30")
+
+        def stop_once_there():
+            end = time.time() + 10
+            while not os.path.exists(os.path.join(self.base, "other.mp4.part")) and time.time() < end:
+                time.sleep(0.02)
+            ProcessManager.cancel()
+
+        threading.Thread(target=stop_once_there, daemon=True).start()
+        with self.assertRaises(CancelRequested):
+            self.core.run(self.URL)
+        self.assertEqual(self.left(), ["other.mp4.part"])
+
+    def test_a_live_recording_and_a_finished_download_are_left_alone(self):
+        for fragments, ending, ok in (("unknown (live)", "exit 1", False), ("60", "exit 0", True)):
+            with self.subTest(fragments=fragments, ending=ending):
+                self.fake(ending, fragments)
+                self.assertEqual(self.core.run(self.URL), ok)
+                self.assertEqual(self.left(), list(self.ALL))
+
+    def test_a_leftover_that_cannot_be_deleted_is_reported(self):
+        self.fake("exit 1", part="mkdir -p v.mp4.part")  # unlink() refuses a folder
+        with self.assertLogs(self.log, "WARNING") as logs:
+            self.assertFalse(self.core.run(self.URL))
+        self.assertTrue(any("Cannot delete" in line and "v.mp4.part (" in line for line in logs.output), logs.output)
 
 
 class TestListFileIsNotRewrittenNeedlessly(FakeToolsBase):

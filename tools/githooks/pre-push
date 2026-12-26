@@ -2,7 +2,7 @@
 # The last gate before anything leaves this machine: scans every commit that is about to be pushed. For a new
 # branch, a brand-new remote or a remote tip this clone does not have, that is every commit no remote has yet,
 # i.e. the whole history on the first push.
-# Enable once per clone:  git config core.hooksPath tools/githooks
+# Enable once per clone: README.md, "Security Warning". A hook in .git/hooks runs this file.
 remote=$1
 root=$(git rev-parse --show-toplevel) || exit 1
 status=0

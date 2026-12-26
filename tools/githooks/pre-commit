@@ -1,5 +1,5 @@
 #!/bin/sh
 # Refuses a commit that stages a login. tools/check-secrets.sh looks at the content, not at the file name.
-# Enable once per clone:  git config core.hooksPath tools/githooks
+# Enable once per clone: README.md, "Security Warning". A hook in .git/hooks runs this file.
 root=$(git rev-parse --show-toplevel) || exit 1
 sh "$root/tools/check-secrets.sh" diff --cached

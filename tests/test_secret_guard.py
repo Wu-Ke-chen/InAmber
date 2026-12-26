@@ -3,9 +3,11 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
+import textwrap
 import unittest
 from typing import ClassVar
 
@@ -40,6 +42,13 @@ def check(repo, *selection, env=GIT_ENV):
         errors="replace",
         check=False,
     )
+
+
+def hook_setup_commands():
+    """The commands README.md gives for turning the hooks on: the tests run them, so that they cannot go stale."""
+    with open(os.path.join(PROJECT, "README.md"), encoding="utf-8") as f:
+        blocks = re.findall(r"```bash\n(.*?)```", f.read(), re.DOTALL)
+    return textwrap.dedent(next(block for block in blocks if ".git/hooks" in block))
 
 
 def write_files(root, files):
@@ -312,13 +321,9 @@ class TestHooks(Base):
         for hook in HOOKS:
             shutil.copy2(os.path.join(PROJECT, "tools", "githooks", hook), os.path.join(self.repo, "tools", "githooks"))
         self.git("init", "-q", "-b", "main")
-        for key, value in (
-            ("user.name", "t"),
-            ("user.email", "t@example.invalid"),
-            ("commit.gpgsign", "false"),
-            ("core.hooksPath", "tools/githooks"),
-        ):
+        for key, value in (("user.name", "t"), ("user.email", "t@example.invalid"), ("commit.gpgsign", "false")):
             self.git("config", key, value)
+        subprocess.run(["sh", "-c", hook_setup_commands()], cwd=self.repo, env=self.env, check=True)
         self.git("add", "tools")
         first = self.git("commit", "-q", "-m", "tools")  # a clean commit goes through the hook
         self.assertEqual(first.returncode, 0, first.stderr)
@@ -388,6 +393,25 @@ class TestHooks(Base):
             ["git", "-C", remote, "rev-parse", "main"], env=self.env, capture_output=True, text=True, check=True
         ).stdout.strip()
         self.assertEqual(on_remote, self.git("rev-parse", "main~1").stdout.strip())  # only the clean push got there
+
+    def test_a_branch_cannot_add_hooks_and_cannot_drop_the_checks(self):
+        # With core.hooksPath=tools/githooks git ran whatever hooks the checked-out branch had there, and none at all on
+        # a branch without tools/.
+        marker = os.path.join(self.base, "ran")
+        self.git("switch", "-q", "-c", "theirs")
+        write_files(self.repo, {"tools/githooks/post-checkout": f"#!/bin/sh\ntouch '{marker}'\n"})
+        os.chmod(os.path.join(self.repo, "tools", "githooks", "post-checkout"), 0o755)
+        self.git("add", "tools")
+        self.git("commit", "-q", "-m", "their hook")
+        self.git("switch", "-q", "main")
+        self.git("switch", "-q", "theirs")
+        self.assertFalse(os.path.exists(marker))
+        self.git("switch", "-q", "--orphan", "pages")  # a history of its own: tools/ is not in it
+        self.write("page.html", "<p>hi</p>\n")
+        self.git("add", "page.html")
+        result = self.git("commit", "-q", "-m", "page", check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("tools/githooks/pre-commit", result.stderr)
 
     def add_remote(self):
         """A bare repository as "origin" that already has the clean history."""

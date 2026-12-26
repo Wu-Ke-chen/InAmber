@@ -1,6 +1,7 @@
 """Download logic: DownloaderCore (one URL, with retries) and DownloadThread (a whole batch)."""
 
 import contextlib
+import glob
 import hashlib
 import json
 import logging
@@ -75,6 +76,35 @@ _PROGRESS_FIELDS = (
 _PROGRESS_TEMPLATE = f"download:{_PROGRESS_MARK}[" + ", ".join(_PROGRESS_FIELDS) + "]"
 # yt-dlp numbers the lines ("2: ...") when it downloads several files at the same time.
 _PROGRESS_LINE = re.compile(rf"(?:\d+: )?{re.escape(_PROGRESS_MARK)}(.*)")
+
+# The two lines yt-dlp prints as it starts a file that comes in segments (HLS, DASH) and has an end. A live stream says
+# "unknown (live)" instead of a number and is not matched: what has been recorded of it stays.
+_SEGMENTED = re.compile(r"\[\w+\] Total fragments: \d+.*\n\[download\] Destination: (.+)")
+
+# The most videos taken of any list an X link leads to (-I, see _base_cmd). A post holds 4, and 4 more in a post it
+# quotes, but a link in a post can lead to anything, a whole YouTube channel among it.
+_X_LIST_LIMIT = 8
+# "[youtube:tab] Playlist x: Downloading 8 items of 90": yt-dlp leaves out "of 90" where it does not know the number.
+_LIST_AT_LIMIT = re.compile(rf"Downloading {_X_LIST_LIMIT} items(?: of (\d+))?$")
+
+
+def _remove_segmented_leftovers(output: str, logger: logging.Logger) -> None:
+    """Deletes what a segmented download that failed or was stopped left behind. yt-dlp resumes one by its own note of
+    how far it came ("x.mp4.ytdl"), which can be wrong after a full disk or a stop: the video then has parts missing or
+    double and counts as downloaded. *output* is what this run of yt-dlp printed: only files it names are touched."""
+    for path in _SEGMENTED.findall(output):
+        for leftover in (f"{path}.ytdl", f"{path}.part", *glob.glob(glob.escape(f"{path}.part-Frag") + "*")):
+            try:
+                os.unlink(leftover)
+            except FileNotFoundError:
+                pass  # not every run leaves all of them
+            except OSError as e:
+                logger.warning(
+                    "! Cannot delete %s (%s): delete it before downloading this video again, or it may come out "
+                    "damaged.",
+                    leftover,
+                    e,
+                )
 
 
 class Progress(NamedTuple):
@@ -187,6 +217,9 @@ class DownloaderCore:
             # --http-chunk-size, whose range requests yt-dlp sends one after another (18% to 176% slower, measured).
             "-N",
             str(Config.CONCURRENT_FRAGMENTS),
+            # A segment yt-dlp cannot get fails the download. By default it is left out, and a video with a hole in it,
+            # or only its beginning, counts as downloaded.
+            "--abort-on-unavailable-fragments",
         ]
         if not (site and site.ytdlp_format):
             cmd.extend(_NOTE_BOTH_FILES)
@@ -211,7 +244,9 @@ class DownloaderCore:
             cmd.extend(["--js-runtimes", f"deno:{Config.DENO_EXE}"])
         if site is GENERIC:  # X numbers its posts: its file names stay as they are
             cmd.extend(_own_id_for_page_results(url))
-        cmd.extend(["--no-playlist", "--", url])
+        # An X post can hold several videos, and a t.co link to one of them ends in ".../video/1": all of them are taken.
+        cmd.extend(["--yes-playlist", "-I", f":{_X_LIST_LIMIT}"] if site is X else ["--no-playlist"])
+        cmd.extend(["--", url])
         return cmd
 
     @contextlib.contextmanager
@@ -221,6 +256,9 @@ class DownloaderCore:
 
         ProcessManager.run() returns what a child printed only when it has ended. The progress stays out of the list:
         the log shows that when a download fails, and hundreds of such lines pushed yt-dlp's error out of it.
+
+        A run that does not come to its end (a failure, Stop, the program closing) takes the leftovers of its segmented
+        downloads with it, see _remove_segmented_leftovers().
         """
         other: list[str] = []
         read_end, write_end = os.pipe()
@@ -242,12 +280,16 @@ class DownloaderCore:
 
         reader = threading.Thread(target=read, daemon=True)
         reader.start()
+        completed = False
         try:
             yield write_end, other
+            completed = True
         finally:
             os.close(write_end)  # the last copy: yt-dlp has ended, and so does the reader now
             reader.join()
             self._on_progress(None)
+            if not completed:
+                _remove_segmented_leftovers("".join(other), self._logger)
 
     def run(self, url: str) -> bool:
         """Downloads one URL. Raises ShutdownRequested if the application is closing."""
@@ -281,6 +323,15 @@ class DownloaderCore:
                     for line in result.stderr.strip().splitlines():
                         self._logger.debug("  yt-dlp: %s", line)
                 self._logger.info("✓ Download successful")
+                for line in printed:  # what of the URL may have been left out: say so
+                    if "because of --no-playlist" in line:  # one video of several
+                        self._logger.warning(
+                            "! Only one video was downloaded, this URL has more (yt-dlp: %s)", line.strip()
+                        )
+                    elif site is X and (at_limit := _LIST_AT_LIMIT.search(line)) and at_limit[1] != str(_X_LIST_LIMIT):
+                        self._logger.warning(
+                            "! At most %d video(s) of a list are downloaded (yt-dlp: %s)", _X_LIST_LIMIT, line.strip()
+                        )
                 return True
             except OSError as e:
                 # The binary is missing or not executable: retrying cannot help, and letting the
@@ -314,8 +365,8 @@ class DownloaderCore:
                     self._logger.error("! Unrecoverable error detected, skipping retries: %s", url)
                     return False
 
-                # No .part cleanup here: yt-dlp resumes its own partial files, and the download
-                # folder may also hold other programs' partial downloads.
+                # No sweep of .part files here: yt-dlp resumes its own partial files (those of a segmented download
+                # are gone already, see _follow_progress), and the folder may hold other programs' partial downloads.
                 if attempt < Config.MAX_RETRIES:
                     self._logger.info("Waiting %d second(s) before retrying...", Config.RETRY_DELAY)
                     if ProcessManager.wait(Config.RETRY_DELAY):

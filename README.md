@@ -118,7 +118,9 @@ in `startup_error.log`.
    of any other site yt-dlp supports. A line that starts with `#` is a note and is not downloaded. A URL pasted twice
    is downloaded once; for X posts, tracking suffixes (`?s=20`, `/video/1`, ...) do not make it a different URL.
 2. Click **Download**. While it runs the same button reads **Stop**: it ends the current download and puts every
-   unfinished URL back into the list.
+   unfinished URL back into the list. After Stop, a closed window or a failed attempt, a video that comes in segments
+   (HLS or DASH, as on many sites) is downloaded from the start again; one that is a single file, as in an X post, is
+   resumed.
 3. Watch the log beside the button: while a video downloads, it shows the title and a progress bar. Double-click it to
    see the whole log in a window of its own.
 
@@ -211,11 +213,21 @@ variables in it are expanded like in a shell; a folder picked with Browse is tak
   export, an `auth_token` / `ct0` value or a private key, whatever the file is called. It also catches `git add -f` and
   a login pasted into a source file. Binary files are refused as well (a browser's cookie database is one), except the
   runtime bundles `bundled-runtime/linux-*.tar.gz` and the screenshots in `docs/images/*.png`. Enable it once per clone,
-  before your first commit:
+  before your first commit, from the project folder:
 
   ```bash
-  git config core.hooksPath tools/githooks
+  git config --unset core.hooksPath  # only to undo the setting that earlier versions of this file asked for
+  for hook in pre-commit pre-push; do
+      printf '#!/bin/sh\nexec "$(git rev-parse --show-toplevel)/tools/githooks/${0##*/}" "$@"\n' > ".git/hooks/$hook"
+      chmod +x ".git/hooks/$hook"
+  done
   ```
+
+  The two small hooks this writes into `.git/hooks` run those of `tools/githooks`. Do not point `core.hooksPath` at that
+  folder instead: git would then run whatever hooks the checked-out branch has there, so that looking at a stranger's
+  branch could run their program. What remains: a commit or push made while on such a branch runs its version of the two
+  hooks; on a branch without `tools/` both are refused; and a `core.hooksPath` of your own (`git config --global`) keeps
+  them from running.
 
   The tests (`tests/test_secret_guard.py`) run the same check on every tracked file and run both hooks in a throwaway
   repository. Skipping the hooks on purpose takes `--no-verify`, and GitHub's web upload never runs them.
@@ -301,9 +313,14 @@ and remove it from the list.
 
 **Q: Why did a playlist or channel URL download so many videos?**
 
-A URL of a video that is also in a playlist (`watch?v=...&list=...`) downloads just the video. The URL of a playlist or
+A URL of a video that is also in a playlist (`watch?v=...&list=...`) downloads just the video, and the log says that
+the URL has more (another part of a Bilibili video has its own URL, with `?p=2` and so on). The URL of a playlist or
 channel itself downloads all of its videos, one after another, and a live stream is recorded until it ends. **Stop**
 ends it; the videos already downloaded stay.
+
+Of an X post every video is downloaded, those of a post it quotes too. Where a link in a post (`https://t.co/...`) leads
+to a playlist on another site, at most its first 8 videos are (a channel's page counts as several lists, one for its
+videos, shorts and live streams each).
 
 **Q: YouTube offers only low resolutions, or the log says "No supported JavaScript runtime"?**
 

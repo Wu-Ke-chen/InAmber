@@ -215,6 +215,13 @@ LOG_TRANSLATIONS_ZH: dict[str, str] = {
     "URL normalized: %s → %s": "網址已標準化：%s → %s",
     "[%d/%d] Preparing download: %s": "[%d/%d] 準備下載：%s",
     "✓ Download successful": "✓ 下載成功",
+    "! Only one video was downloaded, this URL has more (yt-dlp: %s)": (
+        "! 只下載了 1 支影片，這個網址還有其他影片（yt-dlp：%s）"
+    ),
+    "! At most %d video(s) of a list are downloaded (yt-dlp: %s)": "! 清單最多只下載 %d 支影片（yt-dlp：%s）",
+    "! Cannot delete %s (%s): delete it before downloading this video again, or it may come out damaged.": (
+        "! 無法刪除 %s（%s）：再次下載這支影片前請先刪掉它，否則影片可能損壞。"
+    ),
     "✗ Cannot execute yt-dlp: %s": "✗ 無法執行 yt-dlp：%s",
     "✗ Download failed (attempt %d/%d): return code %d": "✗ 下載失敗（第 %d/%d 次嘗試）：返回碼 %d",
     "Hint: This error usually means you are not logged into %s.": "提示：此錯誤通常表示您尚未登入 %s。",

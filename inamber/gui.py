@@ -1581,6 +1581,7 @@ class App(ctk.CTk):
         self.geometry(f"{self._WIDTH}x{self._HEIGHT}")
         self.minsize(680, 580)
         self._is_downloading = False
+        self._download_thread: DownloadThread | None = None  # that of the last batch
         self._updating = False
         self._closing = False
         self._confirming = False  # True when the exit-confirmation dialog is open.
@@ -1801,6 +1802,10 @@ class App(ctk.CTk):
             self._save_list()
 
         ProcessManager.kill_all()
+        # The download has been stopped, but its thread may still be deleting what a segmented one left behind (see
+        # downloader._remove_segmented_leftovers), and it dies with the program.
+        if self._download_thread:
+            self._download_thread.join(5)
 
         self._logger.info("Application closed.")
         self._lock.release()
@@ -2131,12 +2136,13 @@ class App(ctk.CTk):
         self._logger.info("Starting download task for %d URL(s).", len(urls))
 
         ProcessManager.clear_cancel()
-        DownloadThread(
+        self._download_thread = DownloadThread(
             urls=urls,
             on_finish=self._on_download_done,
             on_progress=self._on_download_progress,
             other_lines=self._other_lines,
-        ).start()
+        )
+        self._download_thread.start()
 
     def _on_download_done(self, pending: list[str]):
         # Called from the worker thread.
