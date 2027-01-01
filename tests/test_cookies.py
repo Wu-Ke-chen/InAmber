@@ -102,6 +102,15 @@ class TestCookies(Base):
         self.assertEqual(mode, 0o600)
         self.assertEqual({c.name for c in jar}, {"auth_token", "ct0", "guest_id", "k"})
 
+    def test_a_firefox_profile_below_profiles_is_found(self):
+        # yt-dlp finds it there. Without it, a login there was lost to a profile logged out beside "Profiles".
+        root = os.path.join(self.home, ".mozilla", "firefox")
+        make_firefox_profile(root, "out.default", [("sess", "N", ".netflix.com")])
+        prof = make_firefox_profile(os.path.join(root, "Profiles"), "in.default", [("auth_token", "A", ".x.com")])
+        m = BrowserCookieManager(self.log, sites.X)
+        self.assertEqual(m.detect_browser(), "firefox")
+        self.assertEqual(m._detected_profile, prof)
+
     def test_firefox_wal_is_read(self):
         root = os.path.join(self.home, ".mozilla", "firefox")
         prof = os.path.join(root, "w.default")
@@ -461,6 +470,311 @@ class TestTheBrowserChosenForOtherSites(Base):
                 self.assertTrue(any("Could not read any cookies from chrome" in line for line in logs.output), logs)
 
 
+class TestTheLastResortSparesABrowserKnownNotToBeLoggedIn(Base):
+    """When no browser holds the login and there is no cookies.txt, the last resort took the first installed browser
+    yt-dlp read any cookie from. yt-dlp got every cookie of a browser known not to be logged into X (bank, mail), against
+    the README, and neither the advice to log in nor the hint after a failed download appeared."""
+
+    def setUp(self):
+        super().setUp()
+        self.home = tempfile.mkdtemp(prefix="home_", dir=SANDBOX)
+        patcher = mock.patch.dict(
+            os.environ,
+            {
+                "HOME": self.home,
+                "XDG_CONFIG_HOME": os.path.join(self.home, ".config"),
+                "XDG_RUNTIME_DIR": tempfile.mkdtemp(prefix="run_", dir=SANDBOX),
+            },
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.firefox = os.path.join(self.home, ".mozilla", "firefox")
+        self.fake_ytdlp()
+
+    def fake_ytdlp(self, broken: str = "nothing"):
+        """A probe says yes for every browser but *broken*: it reports cookies, and puts an X login into the file of
+        --cookies if there is one, as yt-dlp saves there what it loaded."""
+        write_fake_ytdlp(f"""\
+            echo "$@" >> "$(dirname "$0")/calls.log"
+            case "$*" in *"--cookies-from-browser {broken}:"*) exit 1 ;; esac
+            prev=""
+            for a in "$@"; do
+                [ "$prev" = "--cookies" ] && printf '.x.com\\tTRUE\\t/\\tTRUE\\t0\\t%s\\tv\\n' auth_token ct0 >> "$a"
+                prev=$a
+            done
+            echo "Extracted 2 cookies from a browser"
+            """)
+
+    def chromium_db(self, browser_dir: str, profile: str = "Default") -> str:
+        return os.path.join(self.home, ".config", browser_dir, profile, "Cookies")
+
+    def resolve(self):
+        m = BrowserCookieManager(self.log, sites.X)
+        ok = m.ensure_cookies()
+        return m, ok, m.get_cookie_args()
+
+    def test_browsers_that_are_read_and_not_logged_in_are_left_alone(self):
+        make_firefox_profile(self.firefox, "p.default", [("session", "BANK", ".bank.example")])
+        make_chromium_cookies(self.chromium_db("google-chrome"), [("session", ".bank.example")])
+        make_chromium_cookies(self.chromium_db("chromium"), [("auth_token", ".x.com", 1)])  # expired long ago
+        _, ok, args = self.resolve()
+        self.assertEqual((ok, args), (False, []))  # a guest, so the hint after a failure appears
+        self.assertEqual(self.calls(), [])
+
+    def test_a_database_that_cannot_be_read_is_tried_by_its_profile(self):
+        make_firefox_profile(self.firefox, "p.default", [("session", "BANK", ".bank.example")])
+        os.makedirs(os.path.dirname(self.chromium_db("google-chrome")))
+        with open(self.chromium_db("google-chrome"), "wb") as f:
+            f.write(b"a layout the program does not know" * 100)
+        _, _, args = self.resolve()
+        profile = os.path.dirname(self.chromium_db("google-chrome"))
+        self.assertEqual(args, ["--cookies-from-browser", "chrome:" + profile])
+
+    def test_a_browser_whose_database_is_not_found_is_tried(self):
+        os.makedirs(os.path.join(self.home, ".config", "vivaldi", "somewhere", "else"))
+        _, _, args = self.resolve()
+        self.assertEqual(args, ["--cookies-from-browser", "vivaldi"])
+
+    def test_the_unreadable_profile_is_tried_not_a_newer_one_that_is_not_logged_in(self):
+        old = self.chromium_db("google-chrome")
+        os.makedirs(os.path.dirname(old))
+        with open(old, "wb") as f:
+            f.write(b"a layout the program does not know" * 100)
+        os.utime(old, (1_000_000_000, 1_000_000_000))
+        make_chromium_cookies(self.chromium_db("google-chrome", "Profile 1"), [("session", ".bank.example")])
+        _, _, args = self.resolve()
+        self.assertEqual(args, ["--cookies-from-browser", "chrome:" + os.path.dirname(old)])
+
+    def test_another_logged_in_browser_still_takes_over_from_one_yt_dlp_cannot_read(self):
+        make_chromium_cookies(self.chromium_db("google-chrome"), [("auth_token", ".x.com"), ("ct0", ".x.com")])
+        make_chromium_cookies(self.chromium_db("vivaldi"), [("auth_token", ".x.com"), ("ct0", ".x.com")])
+        self.fake_ytdlp(broken="chrome")
+        _, ok, args = self.resolve()
+        self.assertTrue(ok)  # yt-dlp got that login: no "no valid authentication" behind it
+        self.assertEqual(args, ["--cookies-from-browser", "vivaldi:" + os.path.dirname(self.chromium_db("vivaldi"))])
+
+    def test_logged_out_of_firefox_during_a_batch_is_a_guest(self):
+        # The copy for a run found no login, and yt-dlp was given Firefox itself instead: every cookie it has.
+        prof = make_firefox_profile(
+            self.firefox,
+            "p.default",
+            [("auth_token", "A", ".x.com"), ("ct0", "B", ".x.com"), ("session", "BANK", ".bank.example")],
+        )
+        Config.MAX_RETRIES = 1
+        core = DownloaderCore(self.log)
+        core.prepare(["https://x.com/u/status/1"])
+        db = sqlite3.connect(os.path.join(prof, "cookies.sqlite"))
+        db.execute("DELETE FROM moz_cookies WHERE host = '.x.com'")
+        db.commit()
+        db.close()
+        write_fake_ytdlp("""\
+            echo "$@" >> "$(dirname "$0")/calls.log"
+            echo "ERROR: [twitter] 1: No video could be found in this tweet" >&2
+            exit 1
+            """)
+        with self.assertLogs(self.log, "ERROR") as logs:
+            self.assertFalse(core.run("https://x.com/u/status/1"))
+        self.assertNotIn("--cookies", self.calls()[-1])
+        self.assertTrue(any("not logged into" in line for line in logs.output), logs.output)
+
+
+class TestYtDlpGetsACopyOfTheCookiesFile(Base):
+    """yt-dlp got cookies.txt itself. It printed each line it could not load, the login token included, into our log
+    (which others may read), refused the whole file where the second column did not match the domain, and wrote its
+    own cookies back when it ended: over a new export made during the download, or into a new file, readable by
+    others, where the user had removed it."""
+
+    TOKEN = "0123456789abcdef0123456789abcdef01234567"  # fake
+
+    def setUp(self):
+        super().setUp()
+        self.home = tempfile.mkdtemp(prefix="home_", dir=SANDBOX)  # no browser
+        self.run_dir = tempfile.mkdtemp(prefix="run_", dir=SANDBOX)
+        patcher = mock.patch.dict(
+            os.environ,
+            {"HOME": self.home, "XDG_CONFIG_HOME": os.path.join(self.home, ".config"), "XDG_RUNTIME_DIR": self.run_dir},
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def line(domain: str, flag: str, expiry: str, name: str, value: str) -> str:
+        return TAB.join([domain, flag, "/", "TRUE", expiry, name, value])
+
+    def write(self, *lines: str, encoding: str = "utf-8", newline: str = "\n") -> bytes:
+        data = newline.join(lines).encode(encoding) + newline.encode()
+        with open(cookies_path(), "wb") as f:
+            f.write(data)
+        os.chmod(cookies_path(), 0o600)
+        return data
+
+    def login(self, expiry: str = "1999999999") -> list[str]:
+        return [
+            self.line(".x.com", "TRUE", expiry, "auth_token", self.TOKEN),
+            self.line(".x.com", "TRUE", expiry, "ct0", "C"),
+        ]
+
+    def test_the_copy_holds_what_yt_dlp_can_load_and_the_file_is_left_alone(self):
+        data = self.write(
+            "# Netscape HTTP Cookie File",
+            "#HttpOnly_" + self.line(".x.com", "TRUE", "1999999999.5", "auth_token", self.TOKEN),
+            self.line(".x.com", "FALSE", "-1", "ct0", "C"),  # the flag says otherwise than the domain
+            "",
+            "# a comment",
+            self.line("twitter.com", "TRUE", "", "guest_id", "G"),
+            self.line(".x.com", "TRUE", "Session", "session", self.TOKEN),
+            ".x.com\tTRUE\t/\tTRUE\t0\tsix_columns",
+            '[{"name": "auth_token"}]',
+            self.line(".x.com", "TRUE", "1e999", "infinite", "v"),
+            encoding="utf-8-sig",
+            newline="\r\n",
+        )
+        m = BrowserCookieManager(self.log, sites.X)
+        with self.assertLogs(self.log, "WARNING") as logs:
+            self.assertTrue(m.ensure_cookies())
+        warned = "\n".join(logs.output)
+        self.assertIn("4 line(s)", warned)
+        self.assertIn("line 7", warned)
+        self.assertNotIn(self.TOKEN, warned)
+        with m.cookie_args() as args:
+            self.assertEqual(args[0], "--cookies")
+            copy = args[1]
+            self.assertNotEqual(os.path.realpath(copy), os.path.realpath(cookies_path()))
+            self.assertEqual(os.path.dirname(os.path.dirname(copy)), self.run_dir)
+            self.assertEqual(stat.S_IMODE(os.stat(copy).st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(os.stat(os.path.dirname(copy)).st_mode), 0o700)
+            with open(copy, encoding="utf-8") as f:
+                self.assertEqual(
+                    f.read().splitlines(),
+                    [
+                        "# Netscape HTTP Cookie File",
+                        self.line(".x.com", "TRUE", "1999999999", "auth_token", self.TOKEN),
+                        self.line(".x.com", "TRUE", "0", "ct0", "C"),
+                        self.line("twitter.com", "FALSE", "0", "guest_id", "G"),
+                    ],
+                )
+        self.assertEqual(os.listdir(self.run_dir), [])
+        with open(cookies_path(), "rb") as f:
+            self.assertEqual(f.read(), data)
+
+    def test_the_copy_is_removed_when_the_run_is_stopped(self):
+        self.write(*self.login())
+        m = BrowserCookieManager(self.log, sites.X)
+        with self.assertRaises(ShutdownRequested), m.cookie_args() as args:
+            self.assertEqual(os.path.dirname(os.path.dirname(args[1])), self.run_dir)
+            raise ShutdownRequested()
+        self.assertEqual(os.listdir(self.run_dir), [])
+
+    def test_a_copy_left_by_a_killed_run_is_removed(self):
+        self.write(*self.login())
+        stale = os.path.join(self.run_dir, "xdl-cookies-k1ll3d00")
+        os.mkdir(stale)
+        with open(os.path.join(stale, "cookies.txt"), "w") as f:
+            f.write(self.TOKEN)
+        os.utime(stale, (1_000_000_000, 1_000_000_000))
+        with BrowserCookieManager(self.log, sites.X).cookie_args():
+            self.assertFalse(os.path.exists(stale))
+
+    def test_a_copy_still_in_use_is_not_taken_for_one(self):
+        # An instance from another project folder uses the same place, and a download can take hours: without the file,
+        # yt-dlp failed at its end.
+        self.write(*self.login())
+        with BrowserCookieManager(self.log, sites.X).cookie_args() as args:
+            os.utime(os.path.dirname(args[1]), (1_000_000_000, 1_000_000_000))
+            with BrowserCookieManager(self.log, sites.X).cookie_args():
+                self.assertTrue(os.path.exists(args[1]))
+        self.assertEqual(os.listdir(self.run_dir), [])
+
+    def test_where_there_are_no_locks_the_age_of_a_copy_counts(self):
+        self.write(*self.login())
+        stale = os.path.join(self.run_dir, "xdl-cookies-k1ll3d00")
+        os.mkdir(stale)
+        os.utime(stale, (1_000_000_000, 1_000_000_000))
+        no_locks = mock.patch("inamber.cookies.fcntl.flock", side_effect=OSError(95, "Operation not supported"))
+        with no_locks, BrowserCookieManager(self.log, sites.X).cookie_args() as args:
+            self.assertEqual(args[0], "--cookies")
+            self.assertFalse(os.path.exists(stale))
+
+    def test_a_login_line_yt_dlp_cannot_load_is_no_login(self):
+        self.write(*self.login(expiry="Session"))
+        m = BrowserCookieManager(self.log, sites.X)
+        with self.assertLogs(self.log, "WARNING") as logs:
+            self.assertFalse(m.ensure_cookies())
+        self.assertEqual(m.get_cookie_args(), [])
+        self.assertTrue(any("missing key login cookies" in line for line in logs.output), logs.output)
+        self.assertNotIn(self.TOKEN, "\n".join(logs.output))
+
+    def test_without_a_copy_yt_dlp_gets_no_cookies_rather_than_the_file(self):
+        self.write(*self.login())
+        m = BrowserCookieManager(self.log, sites.X)
+        self.assertTrue(m.ensure_cookies())
+        with self.subTest("no private folder can be made"):
+            full = mock.patch("inamber.cookies.tempfile.TemporaryDirectory", side_effect=OSError(28, "No space"))
+            with full, self.assertLogs(self.log, "WARNING"), m.cookie_args() as args:
+                self.assertEqual(args, [])
+        with self.subTest("the file is gone since the batch started"):
+            os.rename(cookies_path(), cookies_path() + ".moved")
+            with self.assertLogs(self.log, "WARNING"), m.cookie_args() as args:
+                self.assertEqual(args, [])
+            self.assertFalse(os.path.exists(cookies_path()))
+        with self.subTest("another export without the login has taken its place"):
+            self.write(self.line(".x.com", "TRUE", "0", "guest_id", "G"))
+            with self.assertLogs(self.log, "WARNING") as logs, m.cookie_args() as args:
+                self.assertEqual(args, [])
+            self.assertIn("missing key login cookies: auth_token, ct0", logs.output[0])
+
+    def test_a_runtime_folder_without_room_leaves_the_temp_folder(self):
+        # It is in memory, 10 % of it as a rule: the login was dropped and the download went on as a guest.
+        self.write(*self.login())
+        tmp = tempfile.mkdtemp(prefix="tmp_", dir=SANDBOX)
+        full = mock.patch("inamber.cookies.shutil.disk_usage", return_value=mock.Mock(free=4096))
+        with (
+            full,
+            mock.patch.object(tempfile, "tempdir", tmp),
+            BrowserCookieManager(self.log, sites.X).cookie_args() as args,
+        ):
+            self.assertEqual(os.path.dirname(os.path.dirname(args[1])), tmp)
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores folder permissions")
+    def test_a_runtime_folder_that_cannot_be_written_leaves_the_temp_folder(self):
+        # XDG_RUNTIME_DIR of another user (su): yt-dlp read the file itself; its copy must not fail there instead.
+        self.write(*self.login())
+        os.chmod(self.run_dir, 0o500)
+        self.addCleanup(os.chmod, self.run_dir, 0o700)
+        tmp = tempfile.mkdtemp(prefix="tmp_", dir=SANDBOX)
+        with mock.patch.object(tempfile, "tempdir", tmp), BrowserCookieManager(self.log, sites.X).cookie_args() as args:
+            self.assertEqual(os.path.dirname(os.path.dirname(args[1])), tmp)
+
+    @unittest.skipUnless(os.path.exists(REAL_YTDLP), "real yt-dlp not present")
+    def test_the_real_yt_dlp_loads_the_copy(self):
+        data = self.write(
+            "# Netscape HTTP Cookie File",
+            *self.login(),
+            self.line("example.org", "TRUE", "0", "flag", "v"),  # alone it made yt-dlp refuse the whole file
+            self.line(".x.com", "TRUE", "-1", "session", "v"),  # and this one it printed
+        )
+        info = os.path.join(self.base, "info.json")
+        with open(info, "w") as f:
+            json.dump({"id": "1", "title": "t", "ext": "mp4", "url": "http://127.0.0.1:9/x.mp4", "_type": "video"}, f)
+        m = BrowserCookieManager(self.log, sites.X)
+        self.assertTrue(m.ensure_cookies())
+        with m.cookie_args() as args:
+            run = subprocess.run(
+                [REAL_YTDLP, "--ignore-config", *args, "--load-info-json", info, "--simulate"],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+            with open(args[1]) as f:
+                saved = f.read()
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertNotIn("skipping cookie file entry", run.stderr)
+        self.assertIn(f"\tauth_token\t{self.TOKEN}", saved)  # yt-dlp wrote into the copy
+        with open(cookies_path(), "rb") as f:
+            self.assertEqual(f.read(), data)
+
+
 class TestCookieSnapshotsLeaveNothingBehind(Base):
     """To read a browser's cookie database the program copies all of it (every site's cookies, in plain text for
     Firefox) into the temp folder, which is the project folder's .tmp/ when /tmp is noexec. A run killed while it held
@@ -505,6 +819,15 @@ class TestCookieSnapshotsLeaveNothingBehind(Base):
         self.assertFalse(os.path.exists(stale))
         for path in [running] + others:
             self.assertTrue(os.path.exists(path), path)
+
+    def test_a_copy_left_in_the_temp_folder_is_removed_too(self):
+        # The run that left it took the temp folder, the runtime folder being full then.
+        tmp = os.path.join(self.base, "tmp")
+        os.mkdir(tmp)
+        stale = self.leftover(tmp, "xdl-cookies-k1ll3d00", age=3600)
+        with mock.patch.object(tempfile, "tempdir", tmp):
+            self.query()
+        self.assertFalse(os.path.exists(stale))
 
     def test_without_a_runtime_folder_the_temp_folder_is_used_and_cleaned(self):
         tmp = os.path.join(self.base, "tmp")
@@ -722,6 +1045,107 @@ class TestExpiredLoginsDoNotCount(Base):
             [("auth_token", ".x.com", 0)],
         )
         self.assertEqual(BrowserCookieManager(self.log, sites.X).detect_browser(), "chrome")
+
+
+class TestALoginYtDlpCannotDecryptIsNotUsed(Base):
+    """Chromium encrypts cookies with a key kept in the system's keyring. Where yt-dlp could not get it (KDE without
+    kwallet-query, a wrong or missing entry) it still reported cookies extracted, the program said the browser was fine
+    and ignored a valid cookies.txt, and every download went out with an empty login."""
+
+    BOTH = ((".x.com", "auth_token", "A"), (".x.com", "ct0", "B"))
+
+    def setUp(self):
+        super().setUp()
+        self.home = tempfile.mkdtemp(prefix="home_", dir=SANDBOX)
+        patcher = mock.patch.dict(
+            os.environ,
+            {
+                "HOME": self.home,
+                "XDG_CONFIG_HOME": os.path.join(self.home, ".config"),
+                "XDG_RUNTIME_DIR": tempfile.mkdtemp(prefix="run_", dir=SANDBOX),
+            },
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.profile = os.path.join(self.home, ".config", "google-chrome", "Default")
+        with open(cookies_path(), "w") as f:
+            f.writelines(TAB.join([d, "TRUE", "/", "TRUE", "0", n, v]) + "\n" for d, n, v in self.BOTH)
+
+    def resolve(self, site=sites.X):
+        m = BrowserCookieManager(self.log, site)
+        with self.assertLogs(self.log, "INFO") as logs:
+            m.ensure_cookies()
+        return m.get_cookie_args(), "\n".join(logs.output)
+
+    def fake_ytdlp(self, loaded, *said: str):
+        """A yt-dlp that writes *loaded* (domain, name, value) into the file of --cookies, as the real one writes there
+        what it read from the browser, and prints *said* to stderr."""
+        rows = os.path.join(self.base, "loaded.txt")
+        with open(rows, "w") as f:
+            f.writelines(TAB.join([d, "TRUE", "/", "TRUE", "0", n, v]) + "\n" for d, n, v in loaded)
+        messages = os.path.join(self.base, "said.txt")
+        with open(messages, "w") as f:
+            f.write("\n".join(said) + "\n")
+        write_fake_ytdlp(f"""\
+            prev=""
+            for a in "$@"; do [ "$prev" = "--cookies" ] && cat "{rows}" > "$a"; prev=$a; done
+            cat "{messages}" >&2
+            echo "Extracted {len(loaded)} cookies from chrome"
+            """)
+
+    def test_cookies_the_keyring_gave_no_key_for_leave_the_cookies_file(self):
+        make_chromium_cookies(os.path.join(self.profile, "Cookies"), [("auth_token", ".x.com"), ("ct0", ".x.com")])
+        self.fake_ytdlp(
+            [(".x.com", "ct0", "")],
+            "ERROR: kwallet-query command not found. KWallet and kwallet-query must be installed",
+            "WARNING: failed to decrypt cookie (AES-CBC) because UTF-8 decoding failed. Possibly the key is wrong?",
+            "ERROR: [twitter] 1: Unable to download JSON metadata",
+        )
+        args, said = self.resolve()
+        self.assertEqual(args, ["--cookies", cookies_path()])
+        self.assertIn("kwallet-query command not found", said)
+        self.assertIn("failed to decrypt", said)
+        self.assertNotIn("Unable to download", said)  # about the probe's request, not about the cookies
+
+    def test_a_wrong_key_that_yt_dlp_says_nothing_about(self):
+        make_chromium_cookies(os.path.join(self.profile, "Cookies"), [("auth_token", ".x.com"), ("ct0", ".x.com")])
+        self.fake_ytdlp([(".x.com", "auth_token", ""), (".x.com", "ct0", ""), (".box.com", "auth_token", "B")])
+        self.assertEqual(self.resolve()[0], ["--cookies", cookies_path()])
+
+    def test_another_cookie_that_cannot_be_decrypted_does_not_matter(self):
+        make_chromium_cookies(os.path.join(self.profile, "Cookies"), [("auth_token", ".x.com"), ("ct0", ".x.com")])
+        self.fake_ytdlp(
+            [*self.BOTH, (".stale.example", "old", "")],
+            "WARNING: failed to decrypt cookie (AES-CBC) because UTF-8 decoding failed. Possibly the key is wrong?",
+        )
+        self.assertEqual(self.resolve()[0], ["--cookies-from-browser", "chrome:" + self.profile])
+
+    def chromium_db(self, encrypted: bool):
+        """A database the real yt-dlp reads: the values in plain, or in a form it cannot decrypt."""
+        os.makedirs(self.profile)
+        db = sqlite3.connect(os.path.join(self.profile, "Cookies"))
+        db.execute("CREATE TABLE meta (key TEXT, value TEXT)")
+        db.execute("INSERT INTO meta VALUES ('version', '24')")
+        db.execute(
+            "CREATE TABLE cookies (host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB, path TEXT, "
+            "expires_utc INTEGER, is_secure INTEGER)"
+        )
+        db.execute("INSERT INTO cookies VALUES ('.x.com', 'guest_id', 'g', x'', '/', 0, 1)")  # readable either way
+        for name in ("auth_token", "ct0"):
+            value = ("", b"v12" + bytes(48)) if encrypted else ("plain", b"")
+            db.execute("INSERT INTO cookies VALUES ('.x.com', ?, ?, ?, '/', 0, 1)", (name, *value))
+        db.commit()
+        db.close()
+
+    @unittest.skipUnless(os.path.exists(REAL_YTDLP), "real yt-dlp not present")
+    def test_the_real_yt_dlp(self):
+        shutil.copy(REAL_YTDLP, Config.YT_DLP_EXE)
+        site = dataclasses.replace(sites.X, probe_url="https://example.invalid/")  # nothing is sent anywhere
+        for encrypted, expected in ((False, ["--cookies-from-browser", "chrome:" + self.profile]), (True, None)):
+            with self.subTest(encrypted=encrypted):
+                shutil.rmtree(self.profile, ignore_errors=True)
+                self.chromium_db(encrypted)
+                self.assertEqual(self.resolve(site)[0], expected or ["--cookies", cookies_path()])
 
 
 if __name__ == "__main__":

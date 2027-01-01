@@ -3,15 +3,18 @@
 
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
+import sys
+import tarfile
 import tempfile
 import textwrap
 import unittest
 from typing import ClassVar
 
-from common import PROJECT, Base, git_ignores
+from common import PROJECT, SANDBOX, Base, git_ignores, skip_where_check_sh_cannot_run
 
 SCRIPT = os.path.join(PROJECT, "tools", "check-secrets.sh")
 HOOKS = ("pre-commit", "pre-push")
@@ -98,6 +101,7 @@ class TestScanner(unittest.TestCase):
         ),
         "JSON export on one line": ("c.json", f'[{{"domain": ".x.com", "name": "auth_token", "value": "{TOKEN}"}}]'),
         "JSON export, value on its own line": ("c.json", '  "name": "ct0",', f'  "value": "{TOKEN}",'),
+        "the same, aligned to its longest key": ("c.json", '  "expiration": 0,', f'  "value":      "{TOKEN}",'),
         "Cookie header in a script": ("t.sh", f"curl -H 'Cookie: auth_token={TOKEN}; ct0={TOKEN}' https://x.com"),
         "environment variable": ("e.txt", f"X_AUTH_TOKEN={TOKEN}"),
         "Python dict": ("t.py", f"COOKIES = {{'auth_token': '{TOKEN}'}}"),
@@ -105,6 +109,13 @@ class TestScanner(unittest.TestCase):
         "camelCase name (JavaScript)": ("c.js", f'const authToken = "{TOKEN}";'),
         "kebab-case name (YAML)": ("c.yml", f"auth-token: {TOKEN}"),
         "a table with wide padding": ("t.md", "auth_token" + " " * 12 + TOKEN),
+        # And these, where words stand between the name and the value, or the key "value" has no double quotes:
+        "Python dict with a name and a value": ("t.py", f"c = {{'name': 'auth_token', 'value': '{TOKEN}'}}"),
+        "JavaScript object": ("c.js", f'const c = {{name: "auth_token", value: "{TOKEN}"}};'),
+        "keyword arguments": ("t.py", f'Cookie(name="auth_token", value="{TOKEN}")'),
+        "annotated assignment": ("t.py", f'auth_token: str = "{TOKEN}"'),
+        "a value on its own line, key not quoted": ("c.js", f'  value: "{TOKEN}",'),
+        "written with a space in a note": ("n.md", f"Auth Token: {TOKEN}"),
         "twid cookie (the numeric X user id)": ("a.txt", "twid=u%3D" + "1234567890123456789"),
         "private key": ("k.txt", "-----BEGIN " + "OPENSSH PRIVATE KEY-----"),
     }
@@ -120,6 +131,7 @@ class TestScanner(unittest.TestCase):
         "download_failed.txt",
         "list.txt",
         "failed_list.txt",
+        "download_queue.txt.20270101-120000.unreadable",  # the program's rename of a list it cannot read
         "video.mp4",
         "video.mkv.part",
     )
@@ -133,6 +145,18 @@ class TestScanner(unittest.TestCase):
         "long digits in a tweet URL": ("tests/t.py", "https://x.com/user/status/" + "9" * 40),
         "tab separated text": ("data.tsv", TAB.join(["name", "size", "date"])),
         "a source file with cookies in its name": ("inamber/cookies.py", "def export_cookies(self): pass"),
+        "placeholders in documentation": (
+            "docs.md",
+            'auth_token: str = "<your auth_token>"',
+            "{'name': 'auth_token', 'value': '...'}",
+            "Cookie: auth_token=YOUR_TOKEN; ct0=YOUR_CSRF",
+        ),
+        "a checksum under a name that only ends in value": (
+            "t.py",
+            f'hash_value = "{"cd34" * 16}"',
+            f'EXPECTED_VALUE = "{"cd34" * 16}"',
+            f'defaultValue: "{"cd34" * 16}"',
+        ),
     }
 
     def test_a_login_is_refused_whatever_the_file_is_called(self):
@@ -394,6 +418,48 @@ class TestHooks(Base):
         ).stdout.strip()
         self.assertEqual(on_remote, self.git("rev-parse", "main~1").stdout.strip())  # only the clean push got there
 
+    def test_a_new_repository_behind_an_old_remote_name_gets_the_whole_history_checked(self):
+        # The hook left out what refs/remotes/origin/* holds. After "git remote set-url" those are still the old
+        # remote's, so a leak the old one had went to the new, public one unchecked (measured).
+        self.add_remote()
+        self.write("notes.txt", cookie_export())
+        self.git("add", "notes.txt")
+        self.git("commit", "-q", "--no-verify", "-m", "oops")
+        self.git("rm", "-q", "notes.txt")
+        self.git("commit", "-q", "-m", "remove it")
+        self.git("push", "-q", "--no-verify", "origin", "main")  # the old remote has the leak
+        public = os.path.join(self.base, "public.git")
+        subprocess.run(["git", "init", "-q", "--bare", public], env=self.env, check=True)
+        self.git("remote", "set-url", "origin", public)
+        self.write("README.md", "hello\n")
+        self.git("add", "README.md")
+        self.git("commit", "-q", "-m", "docs")
+        pushed = self.git("push", "origin", "main", check=False)
+        self.assert_refused(pushed)
+        self.assertIn("  notes.txt: ", pushed.stderr)
+        there = subprocess.run(
+            ["git", "-C", public, "for-each-ref"], env=self.env, capture_output=True, text=True, check=True
+        )
+        self.assertEqual(there.stdout, "")  # nothing got there
+
+    def test_one_push_of_several_refs_checks_what_each_of_them_adds(self):
+        # One scan covers all the refs: what the remote's main has must not hide what a new branch adds to it. The
+        # branch with the login is neither the first nor the last of them.
+        self.add_remote()
+        self.git("branch", "tail")
+        self.git("switch", "-q", "-c", "side")
+        self.write("notes.txt", cookie_export())
+        self.git("add", "notes.txt")
+        self.git("commit", "-q", "--no-verify", "-m", "oops")
+        self.git("switch", "-q", "main")
+        self.write("README.md", "hello\n")
+        self.git("add", "README.md")
+        self.git("commit", "-q", "-m", "docs")
+        pushed = self.git("push", "origin", "main", "side", "tail", check=False)
+        self.assert_refused(pushed)
+        self.assertIn("  notes.txt: ", pushed.stderr)
+        self.git("push", "-q", "origin", "main")  # on its own the clean branch goes
+
     def test_a_branch_cannot_add_hooks_and_cannot_drop_the_checks(self):
         # With core.hooksPath=tools/githooks git ran whatever hooks the checked-out branch had there, and none at all on
         # a branch without tools/.
@@ -532,6 +598,54 @@ class TestHooks(Base):
         pushed = self.git("push", "origin", "main", check=False)  # gate 2: pre-push
         self.assertNotEqual(pushed.returncode, 0)
         self.assertIn("notes.txt", pushed.stderr)
+
+
+class TestStartedByGit(unittest.TestCase):
+    """git runs a hook, "rebase --exec" or "bisect run" with GIT_DIR (and more) naming its own repository, and then every
+    git command started from there works on that one, in whatever folder it is started. The tests' own did: run from a
+    linked worktree they left the real repository bare, with the test user and test commits (reproduced)."""
+
+    def setUp(self):
+        if shutil.which("git") is None:
+            self.skipTest("git is missing")
+        self.folder = tempfile.mkdtemp(prefix="by_git_", dir=SANDBOX)
+        theirs = os.path.join(self.folder, "theirs")  # the repository the calling git works on
+        subprocess.run(["git", "init", "-q", theirs], env=GIT_ENV, check=True)
+        gitdir = os.path.join(theirs, ".git")
+        self.env = dict(GIT_ENV, GIT_DIR=gitdir, GIT_INDEX_FILE=os.path.join(gitdir, "index"), GIT_WORK_TREE=theirs)
+
+    def test_the_tests_git_works_in_their_own_folders(self):
+        mine = os.path.join(self.folder, "mine")
+        program = "import subprocess, sys, common; subprocess.run(['git', 'init', '-q', sys.argv[1]], check=True)"
+        subprocess.run([sys.executable, "-c", program, mine], cwd=os.path.dirname(__file__), env=self.env, check=True)
+        self.assertTrue(os.path.isdir(os.path.join(mine, ".git")))  # not the repository GIT_DIR named
+
+    def test_check_sh_hands_none_of_it_to_the_tests(self):
+        skip_where_check_sh_cannot_run(self)
+        # A project that holds check.sh and a runtime bundle whose "python" notes what it was given.
+        project = os.path.join(self.folder, "project")
+        os.makedirs(os.path.join(project, "tools"))
+        os.makedirs(os.path.join(project, "bundled-runtime"))
+        shutil.copy(os.path.join(PROJECT, "tools", "check.sh"), os.path.join(project, "tools"))
+        python = os.path.join(self.folder, "python")
+        with open(python, "w") as f:
+            f.write('#!/bin/sh\nenv | grep "^GIT_" > given\nprintf "Ran 1 test in 0.1s\\n\\nOK\\n"\n')
+        os.chmod(python, 0o755)
+        bundle = os.path.join(project, "bundled-runtime", f"linux-{platform.machine()}.tar.gz")
+        with tarfile.open(bundle, "w:gz") as tar:
+            tar.add(python, arcname="bin/python")
+        result = subprocess.run(  # --gui: no virtual display is needed; the lint steps find nothing to lint
+            ["sh", os.path.join(project, "tools", "check.sh"), "--gui"],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        self.assertIn("CHECK tests=1 ", result.stdout, result.stderr)  # the stand-in ran the "tests"
+        with open(os.path.join(project, "given")) as f:
+            given = [line.split("=")[0] for line in f]
+        self.assertEqual([name for name in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE") if name in given], [])
 
 
 class TestHookFilesAreExecutable(unittest.TestCase):

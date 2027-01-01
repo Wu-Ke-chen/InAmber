@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 import weakref
 from tkinter import filedialog
@@ -1563,6 +1564,7 @@ class App(ctk.CTk):
     _HEIGHT = 700
     _BAR_HEIGHT = 44  # the log and the start button beside it
     _POLL_MS = 100
+    _AUTOSAVE_MS = 2000  # how soon a change of the queue box reaches download_queue.txt
 
     def __init__(self):
         Config.load_settings()
@@ -1591,6 +1593,9 @@ class App(ctk.CTk):
         self._settings_window = None  # child windows / popup menu while open
         self._log_window = None
         self._custom_menu = None
+        self._list_loaded = False  # until then the queue box does not stand for download_queue.txt (another instance's)
+        self._autosave_id = None  # the pending after() of _autosave(), if any
+        self._save_failed = False  # the last _save_list()
         self._other_lines: list[str] = []  # lines of the queue box without a supported URL, kept through a batch
         self._progress = self._shown_progress = None  # arguments of _on_download_progress(); None: nothing downloads
         # Callables queued by worker threads, executed in the Tk main loop.
@@ -1650,12 +1655,13 @@ class App(ctk.CTk):
 
     # --- Termination signals ---
     def _install_signal_handlers(self):
-        """kill / pkill / system shutdown (SIGTERM) and Ctrl+C (SIGINT) used to end the process at once,
-        while yt-dlp (in its own session) kept downloading as an orphan. Close like the window's [X] instead.
+        """kill / pkill / system shutdown (SIGTERM), Ctrl+C (SIGINT) and a closed terminal (SIGHUP) used to end the
+        process at once, while yt-dlp (in its own session) kept downloading as an orphan. Close like the window's [X]
+        instead.
 
         Only signals still at their default action are taken over: nohup / '&' may have made them ignored.
         """
-        for sig in (signal.SIGTERM, signal.SIGINT):
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             if signal.getsignal(sig) in (signal.SIG_DFL, signal.default_int_handler):
                 self._prev_handlers[sig] = signal.signal(sig, self._on_signal)
 
@@ -1742,24 +1748,47 @@ class App(ctk.CTk):
             self._start_btn.configure(state="normal", fg_color=Theme.ACCENT, text=t("btn_download"))
 
     def _load_initial_list(self):
-        urls = []
-        try:
-            queue_mgr = QueueManager(self._logger)
-            unfinished = queue_mgr.load_unfinished()
-            pending = read_lines(Config.LIST_FILE)
-            urls = merge_unique(unfinished, pending)
-            if unfinished:
-                # Hand the crash-resume queue over to download_queue.txt (the editable list). Otherwise
-                # a stale .processing.list was reloaded on every launch, even after the user
-                # cleared the list.
+        queue_mgr = QueueManager(self._logger)
+        lists = []
+        unreadable = []  # the new names of the files that could not be read
+        # Each on its own: one that cannot be read must not keep the other one out of the window.
+        for path, load in (
+            (Config.PROCESSING_FILE, queue_mgr.load_unfinished),
+            (Config.LIST_FILE, lambda: read_lines(Config.LIST_FILE)),
+        ):
+            try:
+                lists.append(load())
+            except OSError as e:
+                self._logger.error("Failed to load initial list: %s", e)
+                lists.append([])
+                # Closing the window, or a download, writes the file anew: keep what it holds under another name.
+                kept = f"{path}.{time.strftime('%Y%m%d-%H%M%S')}.unreadable"
+                try:
+                    os.rename(path, kept)
+                except OSError as error:
+                    self._logger.error(
+                        "Cannot rename %s to %s: %s", os.path.basename(path), os.path.basename(kept), error
+                    )
+                else:
+                    unreadable.append(kept)
+                    self._logger.error(
+                        "%s could not be read and is kept as %s. What it holds is not in the list.",
+                        os.path.basename(path),
+                        os.path.basename(kept),
+                    )
+        unfinished, pending = lists
+        urls = merge_unique(unfinished, pending)
+        source = "download_queue.txt"
+        if unfinished:
+            # Hand the crash-resume queue over to download_queue.txt (the editable list). Otherwise
+            # a stale .processing.list was reloaded on every launch, even after the user
+            # cleared the list.
+            source = ".processing.list (crash-resume) + download_queue.txt"
+            try:
                 atomic_write_lines(Config.LIST_FILE, urls)
                 queue_mgr.clear()
-                source = ".processing.list (crash-resume) + download_queue.txt"
-            else:
-                source = "download_queue.txt"
-        except OSError as e:
-            self._logger.error("Failed to load initial list: %s", e)
-            return
+            except OSError as e:  # e.g. a full disk: both files stay as they are, the box gets what is in them
+                self._logger.error("Cannot save download_queue.txt: %s", e)
 
         if urls:
             self._listbox.insert("end", "\n".join(urls) + "\n")
@@ -1768,13 +1797,34 @@ class App(ctk.CTk):
             count = len(self._get_valid_urls())
             if count:
                 self._logger.info("Loaded %d unfinished URL(s) from %s.", count, source)
+        self._list_loaded = True
+        if unreadable:  # said once the window is there, and never before the list is: closing saves what the box holds
+            self.after(self._POLL_MS, self._tell_unreadable, unreadable)
 
-    def _save_list(self):
+    def _tell_unreadable(self, files: list[str]):
+        CustomMessageBox(self, t("dlg_warning"), t("msg_list_unreadable", files="\n".join(files))).show()
+
+    def _save_list(self) -> bool:
+        """Writes the queue box to download_queue.txt. False, and a line in the log, if it cannot."""
+        # As shown: a note, or a link that is not a supported URL, must not vanish when the window closes.
+        lines = merge_unique(self._box_lines())
         try:
-            # As shown: a note, or a link that is not a supported URL, must not vanish when the window closes.
-            atomic_write_lines(Config.LIST_FILE, merge_unique(self._box_lines()))
+            # An unchanged file is left alone, as by DownloadThread: nothing is lost when it could not be written.
+            if read_lines(Config.LIST_FILE) != lines:
+                atomic_write_lines(Config.LIST_FILE, lines)
         except OSError as e:
-            self._logger.error("Cannot save download_queue.txt: %s", e)
+            if not self._save_failed:  # once, not each time _autosave() tries again
+                self._logger.error("Cannot save download_queue.txt: %s", e)
+            self._save_failed = True
+            return False
+        self._save_failed = False
+        return True
+
+    def _autosave(self):
+        self._autosave_id = None
+        # While downloading, download_queue.txt holds what is not in the batch (see DownloadThread).
+        if not self._is_downloading and not self._save_list():
+            self._autosave_id = self.after(self._AUTOSAVE_MS, self._autosave)  # until there is room again
 
     def _on_closing(self, confirm: bool = True):
         """confirm=False (closing on a signal): no dialogs, they would block the shutdown."""
@@ -1794,12 +1844,16 @@ class App(ctk.CTk):
                 self._settings_window._commit_pending_dir()
             finally:
                 self._confirming = False
-        if self._is_downloading:
+        if self._is_downloading:  # the queue is in .processing.list then, kept by the download thread
             self._logger.warning("User forced termination. Cleaning up background processes...")
-        else:
-            # Only save UI list to download_queue.txt if we are not actively downloading.
-            # During download, QueueManager handles the queue state via .processing.list
-            self._save_list()
+        elif not self._save_list() and confirm:
+            self._confirming = True  # as above: a second [X] must not open a second dialog
+            try:
+                answer = CustomMessageBox(self, t("dlg_warning"), t("msg_close_unsaved"), yes_no=True).show()
+            finally:
+                self._confirming = False
+            if not answer:
+                return
 
         ProcessManager.kill_all()
         # The download has been stopped, but its thread may still be deleting what a segmented one left behind (see
@@ -1862,11 +1916,10 @@ class App(ctk.CTk):
 
         self._listbox = text_box(frame, wrap="none")
         self._listbox.grid(row=1, column=0, padx=0, pady=(0, 14), sticky="nsew")
-        self._listbox.bind("<KeyRelease>", lambda e: self._refresh_count())
-        self._listbox.bind("<<Paste>>", lambda e: self.after_idle(self._refresh_count))
-        self._listbox.bind("<<Paste>>", paste_over_selection)  # after the line above: it ends the event
-        # Middle-click (X11 primary selection) paste does not fire <KeyRelease>.
-        self._listbox.bind("<ButtonRelease-2>", lambda e: self.after_idle(self._refresh_count))
+        self._listbox.bind("<<Paste>>", paste_over_selection)
+        # The count follows the text itself, not keys and buttons: a middle-click paste arrives when the program that
+        # owns the selection answers, later than any recount right after the click.
+        self._listbox.bind("<<Modified>>", self._on_list_modified)
         self._listbox.bind("<ButtonRelease-3>", self._on_listbox_right_click)
         # Over the empty box, just behind its text cursor; the box gets the clicks ("break": and keeps the focus).
         self._placeholder = ctk.CTkLabel(self._listbox, text="", height=20, font=Theme.font(), text_color=Theme.HINT)
@@ -2084,6 +2137,11 @@ class App(ctk.CTk):
 
         self._log_window.protocol("WM_DELETE_WINDOW", on_close)
 
+    def _on_list_modified(self, event):
+        if self._listbox.edit_modified():  # Tk reports the reset of the flag with this event, too
+            self._listbox.edit_modified(False)  # or Tk reports no later change
+            self._refresh_count()
+
     def _refresh_count(self):
         valid_urls = self._get_valid_urls()
         self._count_label.configure(text=t("queue_count", count=len(valid_urls)))
@@ -2092,6 +2150,9 @@ class App(ctk.CTk):
             self._placeholder.place(x=12, y=9)
         else:
             self._placeholder.place_forget()
+        # Saved soon after a change, too: a log-out or a closed terminal can end the program without Download or [X].
+        if self._list_loaded and self._autosave_id is None:
+            self._autosave_id = self.after(self._AUTOSAVE_MS, self._autosave)
 
     def _start_btn_text(self) -> str:
         if self._is_downloading:
@@ -2136,13 +2197,20 @@ class App(ctk.CTk):
         self._logger.info("Starting download task for %d URL(s).", len(urls))
 
         ProcessManager.clear_cancel()
-        self._download_thread = DownloadThread(
+        thread = DownloadThread(
             urls=urls,
             on_finish=self._on_download_done,
             on_progress=self._on_download_progress,
             other_lines=self._other_lines,
         )
-        self._download_thread.start()
+        try:
+            thread.start()
+        except RuntimeError as e:  # the system has no room for one more thread
+            self._logger.error("Cannot start the download: %s", e)
+            self._is_downloading = False
+            self._set_ui_state(downloading=False)
+            return
+        self._download_thread = thread
 
     def _on_download_done(self, pending: list[str]):
         # Called from the worker thread.

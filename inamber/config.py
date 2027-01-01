@@ -43,7 +43,9 @@ class Config:
     # yt-dlp's own default: the best video and the best audio, merged (or the best single file). A site that needs
     # another one names it in its Site.ytdlp_format, as X does (sites.py).
     FORMAT = "bv*+ba/b"
-    FORMAT_SORT = "res,proto:https"  # highest resolution first (no cap), then prefer https
+    # yt-dlp's own quality mark, then the highest resolution (no cap), then https. A site's original file (Google Drive,
+    # Dropbox) comes without a resolution: only the mark puts it above the site's smaller re-encodings.
+    FORMAT_SORT = "quality,res,proto:https"
     CONCURRENT_FRAGMENTS = 4
     # %(id)s keeps file names unique: tweets with an identical (truncated) title and
     # multi-video tweets would otherwise overwrite existing files or be skipped as "already downloaded".
@@ -54,6 +56,10 @@ class Config:
     # variants were measured against the real yt-dlp: the ones that print NA also rename files that are already
     # downloaded (those would be fetched a second time), so it stays.
     OUTPUT_TEMPLATE = "%(uploader.:50).60B_%(title.:50).100B_%(id)s.%(ext)s"
+    # For a download folder that takes shorter file names than the usual 255 bytes (an encrypted home folder: 143).
+    # What uploader and title leave is for the id (52 bytes for a video of a page without an extractor, 16 more for a live
+    # stream, see DownloaderCore) and yt-dlp's own endings (".f251-drc.webm.part-Frag10.part").
+    SHORT_OUTPUT_TEMPLATE = "%(uploader.:50).18B_%(title.:50).28B_%(id)s.%(ext)s"
     MERGE_FORMAT = "mp4"
     SUPPORTED_FORMATS: tuple[str, ...] = ("mp4", "mkv")
     LANGUAGE = "en"
@@ -69,8 +75,10 @@ class Config:
         "HTTP Error 404",
         "File name too long",
         "No space left on device",
+        "Disk quota exceeded",
         "[Errno 13] Permission denied",  # the download folder cannot be written
         "[Errno 30] Read-only file system",
+        "Postprocessing: ",  # merging or converting the same files again fails the same way
     )
 
     SUPPORTED_BROWSERS: tuple[str, ...] = (

@@ -6,6 +6,8 @@ Run from the project root:
 Skipped automatically when no DISPLAY / WAYLAND_DISPLAY is available.
 """
 
+import errno
+import glob
 import json
 import logging
 import os
@@ -45,6 +47,7 @@ from common import (
 
 from inamber import downloader
 from inamber.downloader import Progress
+from inamber.translations import t
 
 HAS_DISPLAY = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 if HAS_DISPLAY:
@@ -92,6 +95,7 @@ GUI_CHILD = textwrap.dedent("""\
     from common import Config, install_fake_tools, point_config_to
     base, mode = sys.argv[1], sys.argv[3]
     note = "# for later\\n" if mode == "note" else ""
+    signal.signal(signal.SIGHUP, signal.SIG_DFL)         # inherited as ignored where the tests run under nohup
     if mode == "ignore-sigint":
         signal.signal(signal.SIGINT, signal.SIG_IGN)     # like a background job started by a script
     point_config_to(base)
@@ -110,7 +114,10 @@ GUI_CHILD = textwrap.dedent("""\
             app.after(50, start)
             return
         app._listbox.insert("1.0", "https://x.com/u/status/1\\n" + note)
-        app._on_start_download()
+        if mode == "hangup-idle":
+            os.kill(os.getpid(), signal.SIGHUP)          # the terminal is closed right after pasting
+        else:
+            app._on_start_download()
     app.after(50, start)
     app.mainloop()
 """)
@@ -495,11 +502,15 @@ class TestGui(unittest.TestCase):
         new_base()
         atomic_write_lines(Config.LIST_FILE, ["https://x.com/a/status/1"])
         os.chmod(Config.LIST_FILE, 0)
-        self.addCleanup(os.chmod, Config.LIST_FILE, 0o644)
         with self.assertLogs("inamber", "ERROR") as logs:
             self.app = gui.App()
         self.assertTrue(any("Failed to load initial list" in line for line in logs.output), logs.output)
         self.assertEqual(self.listbox_text(), "")
+        # Closing wrote the empty box over the file: its URL was gone for good.
+        self.app._on_closing(confirm=False)
+        [kept] = glob.glob(Config.LIST_FILE + ".*.unreadable")
+        os.chmod(kept, 0o600)
+        self.assertEqual(read_lines(kept), ["https://x.com/a/status/1"])
 
     def test_the_fonts_stay_as_they_are_when_tk_cannot_list_them(self):
         # resolve_fonts() names the errors it takes: TclError (the display) and RuntimeError (no root window yet).
@@ -899,12 +910,24 @@ class TestTerminationSignals(unittest.TestCase):
         lines = app._listbox.get("1.0", "end-1c").split("\n")
         self.assertEqual(lines[:2], ["https://x.com/u/status/1", "# for later"])
 
-    def test_sigterm_and_ctrl_c_stop_the_download(self):
-        for sig in (signal.SIGTERM, signal.SIGINT):
+    def test_sigterm_ctrl_c_and_a_closed_terminal_stop_the_download(self):
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             with self.subTest(signal=sig.name):
                 base, child, ytdlp = self.start_app()
                 child.send_signal(sig)
                 self.assert_closed_cleanly(base, child, ytdlp)
+
+    def test_a_closed_terminal_saves_the_list(self):
+        base = tempfile.mkdtemp(prefix="signal_", dir=SANDBOX)
+        child = subprocess.run(
+            [sys.executable, "-c", GUI_CHILD, base, TESTS_DIR, "hangup-idle"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        self.assertEqual(child.returncode, 0, child.stderr[-2000:])
+        self.assertEqual(read_lines(os.path.join(base, "download_queue.txt")), ["https://x.com/u/status/1"])
 
     def test_an_ignored_sigint_stays_ignored(self):
         # start.sh starts the app in the background, where SIGINT is ignored: keep it that way.
@@ -912,6 +935,74 @@ class TestTerminationSignals(unittest.TestCase):
         self.assertEqual(child.stdout.readline().strip(), "SIGINT: ignored")
         child.send_signal(signal.SIGTERM)
         self.assert_closed_cleanly(base, child, ytdlp)
+
+
+@unittest.skipUnless(HAS_DISPLAY, "needs a display")
+class TestTheListIsSavedAsItChanges(Base):
+    """The list reached download_queue.txt on Download and on [X] only: a log-out, where the X server may end before the
+    program, lost every URL pasted since."""
+
+    def setUp(self):
+        super().setUp()
+        self.install_fake_tools()
+        delay = mock.patch.object(gui.App, "_AUTOSAVE_MS", 300)
+        delay.start()
+        self.addCleanup(delay.stop)
+
+    def start(self):
+        with mock.patch("inamber.dependencies.EnvManager.update_yt_dlp"):
+            app = gui.App()
+        self.addCleanup(force_close_app, app)
+        self.assertTrue(pump(app, lambda: not app._updating, 10), "the startup update never finished")
+        return app
+
+    def test_a_change_reaches_the_file_without_download_or_close(self):
+        app = self.start()
+        app._listbox.insert("end", "https://x.com/a/status/1\n")
+        app._refresh_count()
+        self.assertTrue(pump(app, lambda: read_lines(Config.LIST_FILE) == ["https://x.com/a/status/1"]))
+        app._on_clear_list()
+        self.assertTrue(pump(app, lambda: read_lines(Config.LIST_FILE) == []))
+
+    def test_what_could_not_be_written_is_once_there_is_room_again(self):
+        app = self.start()
+        full = OSError(errno.ENOSPC, "No space left on device")
+        for saved in (1, 2):  # a later failure is logged again
+            with (
+                mock.patch.object(gui, "atomic_write_lines", side_effect=full) as write,
+                self.assertLogs("inamber", "ERROR") as logs,
+            ):
+                app._listbox.insert("end", f"https://x.com/a/status/{saved}\n")
+                app._refresh_count()
+                self.assertTrue(pump(app, lambda: write.call_count >= 3))
+            self.assertEqual(len(logs.output), 1, logs.output)  # not a line for each try
+            self.assertTrue(pump(app, lambda n=saved: len(read_lines(Config.LIST_FILE)) == n))
+
+    def test_nothing_is_written_during_a_download(self):
+        # Written then, the batch's URLs counted as added by another program and came back after it, downloaded or not.
+        write_fake_ytdlp("sleep 1")
+        app = self.start()
+        app._listbox.insert("end", "https://x.com/a/status/1\nhttps://x.com/b/status/2\n")
+        app._refresh_count()  # an autosave is due
+        app._on_start_download()
+        self.assertTrue(pump(app, lambda: not app._is_downloading, 30))
+        self.assertEqual(app._box_lines(), [])
+        self.assertEqual(read_lines(Config.LIST_FILE), [])
+
+    def test_a_second_instance_leaves_the_file_alone(self):
+        atomic_write_lines(Config.LIST_FILE, ["https://x.com/a/status/1"])  # of the instance that runs
+        holder = LockManager(self.log)
+        self.assertTrue(holder.acquire())
+        self.addCleanup(holder.release)
+
+        def read_the_message(box):
+            pump(box, timeout=1)  # longer than the autosave delay
+            box.destroy()
+            return True
+
+        with mock.patch.object(gui.CustomMessageBox, "show", read_the_message), self.assertRaises(SystemExit):
+            gui.App()
+        self.assertEqual(read_lines(Config.LIST_FILE), ["https://x.com/a/status/1"])
 
 
 @unittest.skipUnless(HAS_DISPLAY, "needs a display")
@@ -990,6 +1081,56 @@ class TestAnUpdatedProjectKeepsItsQueue(Base):
 
 
 @unittest.skipUnless(HAS_DISPLAY, "needs a display")
+class TestAListThatCannotBeLoadedWhole(Base):
+    """One of the two list files that could not be read, or a full disk at the start, left the queue box empty. Closing
+    then saved that empty box over download_queue.txt, and a download wrote .processing.list anew."""
+
+    QUEUE: ClassVar[list[str]] = ["https://x.com/a/status/1", "# for later"]
+    UNFINISHED: ClassVar[list[str]] = ["https://x.com/b/status/2"]
+
+    def setUp(self):
+        super().setUp()
+        self.install_fake_tools()
+        atomic_write_lines(Config.LIST_FILE, self.QUEUE)
+        atomic_write_lines(Config.PROCESSING_FILE, self.UNFINISHED)
+
+    def start(self):
+        with mock.patch("inamber.dependencies.EnvManager.update_yt_dlp"):
+            app = gui.App()
+        self.addCleanup(force_close_app, app)
+        return app
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores file permissions")
+    def test_the_other_file_is_still_loaded_and_the_unreadable_one_kept(self):
+        os.chmod(Config.PROCESSING_FILE, 0)
+        said = []
+
+        def read_the_message(box):
+            said.extend(w.cget("text") for w in box.winfo_children() if isinstance(w, gui.ctk.CTkLabel))
+            box.destroy()
+
+        with mock.patch.object(gui.CustomMessageBox, "show", read_the_message):
+            app = self.start()
+            self.assertEqual(app._box_lines(), self.QUEUE)
+            self.assertTrue(pump(app, lambda: said))
+        app._on_start_download()  # writes .processing.list, then removes it: not the one that could not be read
+        self.assertTrue(pump(app, lambda: not app._is_downloading, 20))
+        [kept] = glob.glob(Config.PROCESSING_FILE + ".*.unreadable")
+        self.assertEqual(said, [t("msg_list_unreadable", files=kept)])
+        os.chmod(kept, 0o600)
+        self.assertEqual(read_lines(kept), self.UNFINISHED)
+
+    def test_a_disk_that_is_full_at_the_start_hides_nothing(self):
+        full = OSError(errno.ENOSPC, "No space left on device")
+        with mock.patch.object(gui, "atomic_write_lines", side_effect=full):
+            app = self.start()
+            self.assertEqual(app._box_lines(), self.UNFINISHED + self.QUEUE)
+            app._on_closing(confirm=False)
+        self.assertEqual(read_lines(Config.PROCESSING_FILE), self.UNFINISHED)
+        self.assertEqual(read_lines(Config.LIST_FILE), self.QUEUE)
+
+
+@unittest.skipUnless(HAS_DISPLAY, "needs a display")
 class TestMessageBoxFitsItsText(Base):
     """The message box was fixed at 400x200: a message of six lines or more (a long folder path in an error) pushed its
     buttons out of the window. The height now follows the text and stays 200 for a short one."""
@@ -1053,6 +1194,63 @@ class TestMessageBoxFitsItsText(Base):
         self.assertLessEqual(box.winfo_rooty() + box.winfo_height(), box.winfo_screenheight())
 
 
+@unittest.skipUnless(HAS_DISPLAY, "needs a display")
+class TestClosingWhenTheListCannotBeSaved(Base):
+    """With a full disk or a read-only folder the window closed at once: the URLs just pasted were gone, and the line in
+    the log about it usually could not be written either."""
+
+    URL = "https://x.com/a/status/1"
+
+    def setUp(self):
+        super().setUp()
+        self.install_fake_tools()
+        with mock.patch("inamber.dependencies.EnvManager.update_yt_dlp"):
+            self.app = gui.App()
+        self.addCleanup(force_close_app, self.app)
+        self.app._listbox.insert("end", self.URL + "\n")
+        full = mock.patch.object(gui, "atomic_write_lines", side_effect=OSError(28, "No space left on device"))
+        full.start()
+        self.addCleanup(full.stop)
+        self.asked = []  # the messages of the dialogs that were shown
+
+    def answer(self, reply, meanwhile=lambda: None):
+        def show(box):
+            self.asked += [w.cget("text") for w in box.winfo_children() if isinstance(w, gui.ctk.CTkLabel)]
+            meanwhile()  # what happens while the dialog is open
+            box.destroy()
+            return reply
+
+        return mock.patch.object(gui.CustomMessageBox, "show", show)
+
+    def test_no_keeps_the_window_and_the_list(self):
+        with self.answer(False):
+            self.app._on_closing()
+        self.assertEqual(self.asked, [t("msg_close_unsaved")])
+        self.assertFalse(self.app._closing)
+        self.assertEqual(self.app._box_lines(), [self.URL])
+        self.assertFalse(LockManager(self.log).acquire())  # still the running instance
+
+    def test_yes_closes(self):
+        with self.answer(True):
+            self.app._on_closing()
+        self.assertTrue(self.app._closing)
+        self.assertEqual(len(self.asked), 1)
+
+    def test_a_second_x_does_not_ask_again_and_a_signal_never_asks(self):
+        with self.answer(False, meanwhile=self.app._on_closing):
+            self.app._on_closing()
+        self.assertEqual((len(self.asked), self.app._closing), (1, False))
+        with self.answer(False):
+            self.app._on_closing(confirm=False)
+        self.assertEqual((len(self.asked), self.app._closing), (1, True))
+
+    def test_nothing_to_ask_when_the_file_already_holds_the_list(self):
+        atomic_write_lines(Config.LIST_FILE, [self.URL])
+        with self.answer(False):
+            self.app._on_closing()
+        self.assertEqual((self.asked, self.app._closing), ([], True))
+
+
 @unittest.skipUnless(HAS_DISPLAY, "no display available")
 class TestStopButton(Base):
     def setUp(self):
@@ -1096,6 +1294,25 @@ class TestStopButton(Base):
         finally:
             app._on_closing(confirm=False)
             app.update()
+
+    def test_a_download_that_cannot_start_leaves_the_window_usable(self):
+        # The button went on saying Stop, and the window could not be closed: it waited for a thread that never ran.
+        with mock.patch("inamber.dependencies.EnvManager.update_yt_dlp"):
+            app = self.gui.App()
+        self.addCleanup(force_close_app, app)
+        self.assertTrue(self.pump(app, lambda: not app._updating))
+        app._listbox.insert("1.0", "https://x.com/ok/status/1\n")
+        no_room = mock.patch.object(
+            self.gui.DownloadThread, "start", side_effect=RuntimeError("can't start new thread")
+        )
+        with no_room, self.assertLogs("inamber", "ERROR") as logs:
+            app._on_start_download()
+        self.assertIn("can't start new thread", logs.output[0])
+        self.assertEqual((app._start_btn.cget("text"), app._listbox.cget("state")), ("Download", "normal"))
+        self.assertEqual(app._box_lines(), ["https://x.com/ok/status/1"])
+        self.assertFalse(app._is_downloading)  # before closing: it would wait in a dialog if not
+        app._on_closing()
+        self.assertTrue(app._closing)
 
 
 @unittest.skipUnless(HAS_DISPLAY, "no display available")
@@ -1233,6 +1450,72 @@ class TestPastingOverTheQueue(Base):
         self.press("Control-v")
         self.app._on_context_paste()
         self.assertEqual(self.app._box_lines(), self.OLD)
+
+
+# Another program that holds the mouse selection, as a browser with a URL selected does.
+SELECTION_OWNER = textwrap.dedent("""\
+    import sys, tkinter as tk
+    root = tk.Tk()
+    entry = tk.Entry(root)
+    entry.insert(0, sys.argv[1])
+    entry.selection_range(0, "end")
+    entry.selection_own()
+    root.update()
+    print("ready", flush=True)
+    root.mainloop()
+""")
+
+
+@unittest.skipUnless(HAS_DISPLAY, "needs a display")
+class TestTheCountFollowsTheText(Base):
+    """A middle-click paste brings its text when the program that owns the selection answers: after the recount that
+    followed the click, so the header still said "0 valid" and the hint lay over the pasted URL."""
+
+    URL = "https://x.com/a/status/1"
+
+    def setUp(self):
+        super().setUp()
+        self.install_fake_tools()
+        with mock.patch("inamber.dependencies.EnvManager.update_yt_dlp"):
+            self.app = gui.App()
+        self.addCleanup(force_close_app, self.app)
+        self.text = self.app._listbox._textbox
+
+    def counted(self, count):
+        """Whether the header says *count* and the hint shows just when the box is empty."""
+        return pump(
+            self.app,
+            lambda: (
+                f"{count} valid" in self.app._count_label.cget("text")
+                and self.app._placeholder.winfo_ismapped() == (self.app._box_lines() == [])
+            ),
+            2,
+        )
+
+    def test_a_middle_click_paste_from_another_program(self):
+        owner = subprocess.Popen([sys.executable, "-c", SELECTION_OWNER, self.URL], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(owner.communicate)
+        self.addCleanup(owner.kill)  # runs before the line above
+        self.assertEqual(owner.stdout.readline(), "ready\n")
+        for n in range(10):  # the old recount came too early in most pastes, not in all of them
+            self.app._on_clear_list()
+            self.assertTrue(self.counted(0))
+            self.text.event_generate("<ButtonPress-2>", x=20, y=10)
+            self.text.event_generate("<ButtonRelease-2>", x=20, y=10)
+            self.assertTrue(pump(self.app, lambda: self.app._box_lines() == [self.URL], 5), "the paste never came")
+            self.assertTrue(self.counted(1), f"paste {n}: {self.app._count_label.cget('text')}")
+
+    def test_typed_deleted_and_inserted_text(self):
+        self.app._listbox.insert("end", "https://x.com/a/status/")
+        self.assertTrue(self.counted(0))
+        self.text.focus_force()
+        self.app.update()
+        self.text.event_generate("<KeyPress-1>")
+        self.assertTrue(self.counted(1))
+        self.text.event_generate("<KeyPress-BackSpace>")
+        self.assertTrue(self.counted(0))
+        self.app._listbox.delete("1.0", "end")
+        self.assertTrue(self.counted(0))
 
 
 @unittest.skipUnless(HAS_DISPLAY, "no display available")

@@ -69,7 +69,6 @@ class TestAddingASite(Base):
             pass  # only its presence is looked at here
         cmd = DownloaderCore(self.log)._base_cmd("https://example.com/v/1", [], EXAMPLE)
         self.assertEqual(cmd[cmd.index("--js-runtimes") + 1], "deno:" + Config.DENO_EXE)
-        self.assertNotIn("(?P<id>", " ".join(cmd))  # the new id is for the pages of GENERIC: this site's ids stay
 
     def test_a_batch_of_a_new_site_asks_for_the_javascript_runtime(self):
         with (

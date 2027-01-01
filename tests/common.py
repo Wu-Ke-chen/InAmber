@@ -25,6 +25,19 @@ import unittest
 PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PROJECT)
 
+# A git that runs the tests (a hook, "rebase --exec", "bisect run") points every git command at its own repository
+# through these: the tests' git, in its throw-away repositories, then changed that one. tools/check.sh drops them too.
+for name in (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_CONFIG_PARAMETERS",
+):
+    os.environ.pop(name, None)
+
 SANDBOX = tempfile.mkdtemp(prefix="xdl_test_")
 SANDBOX_HOME = os.path.join(SANDBOX, "home")
 SANDBOX_CONFIG = os.path.join(SANDBOX_HOME, ".config")
@@ -163,6 +176,12 @@ def git_ignores(path: str) -> bool | None:
         return None
     ignored = subprocess.run(["git", "-C", PROJECT, "check-ignore", "-q", "--no-index", "--", path], check=False)
     return ignored.returncode == 0
+
+
+def skip_where_check_sh_cannot_run(test: unittest.TestCase):
+    """tools/check.sh needs GNU timeout: the one of busybox (Alpine) has no --foreground."""
+    if subprocess.run(["timeout", "--foreground", "9", "true"], capture_output=True, check=False).returncode:
+        test.skipTest("timeout does not know --foreground")
 
 
 def reset_shutdown():

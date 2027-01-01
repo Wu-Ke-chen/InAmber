@@ -6,6 +6,7 @@ read-only folder with "✓ Auto-saved", and a batch then retried every URL three
 
 import json
 import os
+import resource
 import subprocess
 import tempfile
 import time
@@ -42,6 +43,17 @@ class TestFolderProblem(Base):
                 code, detail = file_utils.folder_problem(path)
                 self.assertEqual(code, "write")
                 self.assertTrue(detail)
+
+    def test_a_folder_that_takes_files_but_no_data_is_reported(self):
+        # As on a full disk or over a quota, where an empty file can still be made. A file size limit of 0 does the same.
+        limits = resource.getrlimit(resource.RLIMIT_FSIZE)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (0, limits[1]))
+        try:
+            problem = file_utils.folder_problem(self.base)
+        finally:
+            resource.setrlimit(resource.RLIMIT_FSIZE, limits)
+        self.assertEqual(problem, ("write", "File too large"))
+        self.assertEqual(os.listdir(self.base), [])
 
     @NOT_ROOT
     def test_a_read_only_folder_is_reported(self):

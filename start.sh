@@ -9,7 +9,8 @@
 # A CDPATH makes cd look elsewhere first, and with "." in it (a common setting) cd prints where it went, which breaks
 # rt=$(cd ...) in the bundled bin/python. Unset here, it is gone for everything started below too.
 unset CDPATH
-cd "$(dirname "$0")" || exit 1
+# readlink -f: started through a symbolic link (on the desktop, say), "$0" names the link, in another folder.
+cd "$(dirname "$(readlink -f -- "$0")")" || exit 1
 
 # ── Color definitions ───────────────────────────────────────
 RED='\033[0;31m'
@@ -72,7 +73,13 @@ if [ -f "$BUNDLE" ]; then
         if ! unpacked; then                         # the launcher that held the lock may have done it
             log_step "正在準備內附的執行環境（只有第一次需要）..."
             rm -rf "$RUNTIME"
-            if ! { mkdir -p "$RUNTIME" && tar -xzf "$BUNDLE" -C "$RUNTIME" && touch "$RUNTIME/.unpacked"; }; then
+            # The bundle's one symbolic link, an alias nothing uses (Python reads _sysconfigdata__linux_...), is left
+            # out: a disk without links (exFAT, FAT) cannot hold it. A tar that does not know --exclude gets the second
+            # command, which also says what is wrong when the first one failed for another reason. ": >", not touch: one
+            # driver for exFAT (exfat-fuse) dates a touched file 1970, and the runtime was unpacked at every start.
+            link="--exclude=./lib/*/_sysconfigdata__$ARCH-linux-gnu.py"
+            if ! { mkdir -p "$RUNTIME" && { tar -xzf "$BUNDLE" -C "$RUNTIME" "$link" 2>/dev/null ||
+                    tar -xzf "$BUNDLE" -C "$RUNTIME"; } && : > "$RUNTIME/.unpacked"; }; then
                 log_err "無法解開 $BUNDLE：請確認專案資料夾可以寫入，檔案也完整。"
                 exit 1
             fi

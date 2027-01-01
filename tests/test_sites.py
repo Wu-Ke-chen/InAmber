@@ -107,6 +107,23 @@ class TestUrlsAsPeopleWriteThem(Base):
             ],
         )
 
+    def test_text_written_straight_behind_an_x_url_does_not_hide_it(self):
+        # Chinese is written without spaces. The first URL of such a line did not count, and the line left the list once
+        # the second one was downloaded.
+        first, second = "https://x.com/a/status/1", "https://x.com/b/status/2"
+        for between in ("和", "很好看", "。太好看了", "」和「", "`和`", "**", "|", "……", "⋯⋯", "１０分鐘"):
+            with self.subTest(between):
+                found = sites.extract_urls(f"看{first}{between}{second}")
+                self.assertEqual([sites.normalize_url(u) for u in found], [first, second])
+        for tail in ("真的", "真的好笑…", "……"):
+            with self.subTest(tail=tail):
+                found = sites.extract_urls("https://t.co/AbC123xyz" + tail)
+                self.assertEqual([sites.normalize_url(u) for u in found], ["https://t.co/AbC123xyz"])
+        # What may be part of the id or code, or says that it was cut short, is not text behind it.
+        for tail in ("a", "Z", "-", "_b", "%20", ".5", "\u22ef"):
+            with self.subTest(tail=tail):
+                self.assertIsNone(sites.find_site(first + tail))
+
     def test_a_url_cut_short_with_an_ellipsis_does_not_count(self):
         # Display text shortens links ("https://t.co/AbC12…"): taken without the "…", it is another short link (or
         # another post), which can lead anywhere.
@@ -162,6 +179,63 @@ class TestUrlsAsPeopleWriteThem(Base):
         self.assertEqual(
             sites.extract_urls(text), ["https://t.co/AbC123xyz", "https://x.com/a/status/2", "https://t.co/Def456uvw"]
         )
+
+    def test_chinese_text_and_markup_behind_a_url_are_not_part_of_it(self):
+        # A share text of an app, a sentence, copied HTML: all of it went to yt-dlp as the URL, and failed_urls.txt kept
+        # it that way.
+        url = "http://xhslink.com/a/AbC123"
+        for text in (
+            f"{url}，复制本条信息，打开【小红书】App查看精彩内容！",
+            f"看{url}，很好看",
+            f"{url}。很好看",
+            f"{url}！超讚",
+            f"「{url}」很棒",
+            f"“{url}”很棒",
+            f"{url}（附字幕）",
+            f'<a href="{url}">影片</a>',
+            f"<a href='{url}'>影片</a>",
+            f'{{"url":"{url}","n":1}}',
+            f"`{url}`嗎",
+        ):
+            with self.subTest(text):
+                self.assertEqual(sites.extract_urls(text), [url])
+
+    def test_a_url_of_chinese_words_ends_at_chinese_punctuation_too(self):
+        # It cannot be told whether ".../wiki/甲（乙）" holds the mark itself: taken for text, as it mostly is.
+        for url, behind in (
+            ("https://a.example/影片/第一集", "，很好看"),
+            ("https://a.example/影片/第一集", "。很好看，推薦"),
+            ("https://a.example/影片/第一集", "～好看"),
+            ("https://a.example/影片/第一集", "｜下一集"),
+            ("https://a.example/影片/第一集", "……"),
+            ("https://a.example/影片/第一集", "⋯⋯好看"),
+            ("https://a.example", "……"),
+            ("https://a.example/アニメ・第一話", "・"),
+            ("https://zh.wikipedia.org/wiki/甲", "（乙）丙"),
+        ):
+            with self.subTest(url + behind):
+                self.assertEqual(sites.extract_urls(url + behind), [url])
+
+    def test_a_file_name_or_host_with_such_a_mark_stays_whole(self):
+        for url in (
+            "https://a.example/uploads/進め！むじな-instrumental.mp3",
+            "https://a.example/影片（完整版）.mp4?t=1",
+            "https://a.example/歌曲（現場版）.flac",  # every extension yt-dlp takes for media, not only those of videos
+            "https://a.example/第（1）話.ogv",
+            "https://a.example/it’s-here",
+            "https://a.example/the-kids’-show",
+            "https://www.example。com/v",
+        ):
+            with self.subTest(url):
+                self.assertEqual(sites.extract_urls(url), [url])
+                self.assertEqual(sites.extract_urls(url + "，很好看"), [url])
+
+    def test_a_remark_that_names_a_file_does_not_take_the_url_with_it(self):
+        # Taken for the end of a file name in the URL, it made one URL with "…" in it, which does not count.
+        for url in ("https://x.com/u/status/1", "https://youtu.be/dQw4w9WgXcQ"):
+            for mark in ("……", "⋯⋯"):
+                with self.subTest(url + mark):
+                    self.assertEqual(sites.extract_urls(f"{url}{mark}配樂是晴天.mp3"), [url])
 
 
 class TestNotesInTheList(Base):
@@ -229,11 +303,25 @@ class TestOtherSites(Base):
             sites.extract_urls("https://a.example/r?u=https://b.example/v"),
             ["https://a.example/r?u=https://b.example/v"],
         )
+        # Also behind other parameters, in the fragment, and twice over.
+        nested = "https://a.example/r?x=1&url=https://b.example/#next=https://c.example/v"
+        self.assertEqual(sites.extract_urls(nested), [nested])
         # Text before a URL is not a URL: these are still cut off, as before.
         self.assertEqual(
             sites.extract_urls("url=https://x.com/a/status/1 [url=https://x.com/b/status/2]"),
             ["https://x.com/a/status/1", "https://x.com/b/status/2"],
         )
+
+    def test_a_url_that_ends_in_equals_does_not_take_in_the_next_one(self):
+        # A share URL of Instagram, pasted twice in a row: the two were one URL, of which yt-dlp takes the first only,
+        # and the line left the list as downloaded.
+        for first, second in (
+            ("https://www.instagram.com/reel/AAA/?igsh=MWx4NmE5==", "https://www.instagram.com/reel/BBB/?igsh=Zm9v=="),
+            ("https://a.example/v?a=1&sig=YWI=", "https://a.example/w"),
+            ("https://a.example/v/YWI=", "https://a.example/w"),
+        ):
+            with self.subTest(first):
+                self.assertEqual(sites.extract_urls(first + second), [first, second])
 
     def test_what_no_site_can_download_does_not_count(self):
         for url in (

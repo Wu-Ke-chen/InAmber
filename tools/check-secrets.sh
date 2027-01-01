@@ -50,7 +50,7 @@ out=$(
   # Names that must never be committed: cookie files, the program's own data, logs, downloads.
   # Exempt: the tracked Claude Code permission rules. -x -F: this path only; another settings.json may hold user data.
   paths | grep -v -x -F '.claude/settings.json' \
-        | grep -i -E '(^|/)settings\.json$|(^|/)(download_(queue|failed)|failed_urls|(failed_)?list)\.txt$|\.log(\.[0-9]+)?$|cookie[^/]*\.(txt|json|sqlite|db|jar)$|\.(mp4|mkv|webm|m4a|part|ytdl)$' \
+        | grep -i -E '(^|/)settings\.json$|(^|/)(download_(queue|failed)|failed_urls|(failed_)?list)\.txt$|\.log(\.[0-9]+)?$|cookie[^/]*\.(txt|json|sqlite|db|jar)$|\.(mp4|mkv|webm|m4a|part|ytdl|unreadable)$' \
         | say 'a file that holds login data, personal data or a download'
   # Binary content never reaches the line checks below (a browser's cookie database, whatever it is called). The
   # exceptions: the runtime bundles, and the PNG screenshots of the README directly in docs/images/ (as .gitignore).
@@ -62,9 +62,11 @@ out=$(
   lines "(#HttpOnly_)?[A-Za-z0-9._*-]+$T(TRUE|FALSE)${T}[^$T]*$T(TRUE|FALSE)${T}[0-9]+${T}[^$T]+($T|\$)" \
         | say 'a cookie-file line (Netscape format)'
   # The values themselves, in the other shapes an export or a pasted header takes.
-  # (grep -i: authToken, AUTH-TOKEN ... too; up to 20 characters between, for a padded table or a quoted assignment.)
-  lines ".*(auth[_-]?token|ct0)[^A-Za-z0-9]{1,20}[0-9a-f]{32,}" | say 'an auth_token / ct0 value'
-  lines ".*\"value\"[^A-Za-z0-9]{1,8}[0-9a-f]{32,}"         | say 'a JSON cookie export (long hex "value")'
+  # (grep -i: authToken, AUTH-TOKEN, "Auth Token" ... too. Up to 40 characters of any kind between: a padded table, a
+  # quoted assignment, a type annotation, or a 'value' key after the name, as in {'name': 'auth_token', 'value': ...}.)
+  lines ".*(auth[_ -]?token|ct0).{1,40}[0-9a-f]{32,}"       | say 'an auth_token / ct0 value'
+  # A cookie object on several lines, in any language: a key that is just "value", quoted or not (not hash_value ...).
+  lines "(.*[^A-Za-z0-9_])?value[^A-Za-z0-9]{1,9}[0-9a-f]{32,}" | say 'a cookie export (long hex "value")'
   lines ".*twid[^A-Za-z0-9]{1,8}u(%3D|=)[0-9]{6,}"          | say 'a twid cookie (your numeric X user id)'
   lines ".*BEGIN [A-Z ]*PRIVATE KEY"                        | say 'a private key'
 )

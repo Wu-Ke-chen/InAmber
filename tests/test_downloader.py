@@ -1,5 +1,6 @@
 """downloader.py: one URL with its retries (DownloaderCore) and a whole batch (DownloadThread)."""
 
+import glob
 import itertools
 import json
 import os
@@ -89,16 +90,18 @@ class TestDownloaderCore(Base):
         self.assertEqual(args[args.index("-P") + 1], self.base)
         self.assertIn("%(id)s", args[args.index("-o") + 1])
         self.assertIn("--abort-on-unavailable-fragments", args)
+        # A failed merge or conversion then says why (two arguments: the fake yt-dlp records them split at spaces).
+        self.assertEqual(args[args.index("--postprocessor-args") + 1 :][:2], ["ffmpeg:-loglevel", "error"])
         # Every video of the post, and at most 8 of a list a link leads to.
         self.assertEqual(args[-5:], ["--yes-playlist", "-I", ":8", "--", "https://x.com/u/status/1"])
 
     def test_x_keeps_its_own_format(self):
-        # X serves every resolution as one progressive mp4, which this format takes first (no merge, no HLS).
-        # Config.FORMAT, which the other sites get, merges the best video and audio instead.
+        # X serves every resolution as one progressive mp4, which this format takes first (no merge, no HLS). For a video
+        # of another site, behind a link in a post, it goes on like Config.FORMAT, which the other sites get.
         core = DownloaderCore(self.log, {sites.X.name: self.cm})
         self.assertTrue(core.run("https://x.com/u/status/1?ok=1"))
         args = self.calls()[0].split()
-        self.assertEqual(args[args.index("-f") + 1], "best[protocol^=http]/bestvideo+bestaudio/best")
+        self.assertEqual(args[args.index("-f") + 1], "best[format_id^=http][url*=.twimg.com]/" + Config.FORMAT)
 
     def test_non_retryable(self):
         core = DownloaderCore(self.log, {sites.X.name: self.cm})
@@ -275,9 +278,9 @@ class TestDownloadThread(Base):
 class TestOutputTemplateLength(Base):
     """CJK / emoji display names used to overflow the 255-byte file name limit ("File name too long")."""
 
-    def filename(self, uploader, text, template=None):
+    def filename(self, uploader, text, template=None, video_id="2098189997572870571"):
         info = {
-            "id": "2098189997572870571",
+            "id": video_id,
             "title": f"{uploader} - {text}",
             "uploader": uploader,
             "ext": "mp4",
@@ -322,6 +325,85 @@ class TestOutputTemplateLength(Base):
         legacy = "%(uploader)s_%(title).50s_%(id)s.%(ext)s"
         for uploader, text in (("1101sui", "x" * 120), ("N" * 50, "short"), ("Café Zoë", "Ça va très bien " * 5)):
             self.assertEqual(self.filename(uploader, text), self.filename(uploader, text, legacy))
+
+    def test_a_folder_of_shorter_names_gets_names_that_fit(self):
+        # An encrypted home folder takes 143 bytes. Room has to be left for yt-dlp's own endings, as long as
+        # ".fhls-audio-128000-Audio.mp4.part-Frag999.part" for the audio of an X video.
+        for uploader, text in (("あ" * 50, "今日の絵です。" * 12), ("😀" * 50, "😀" * 80), ("王小明同學", "中" * 40)):
+            name = self.filename(uploader, text, Config.SHORT_OUTPUT_TEMPLATE)
+            self.assertLessEqual(len(name.encode()), 143 - 42, name)
+        # The longest id of a video that has none of its own: one of many on a page (see _own_id_for_page_results), and
+        # that of a live stream, which has no fragments.
+        uploader, text, page_id = "王小明同學", "中" * 40, "city-council-approves-new-budget-after-l" + "_0a1b2c3d-12"
+        name = self.filename(uploader, text, Config.SHORT_OUTPUT_TEMPLATE, page_id)
+        self.assertLessEqual(len(name.encode()), 143 - 38, name)
+        name = self.filename(uploader, text, Config.SHORT_OUTPUT_TEMPLATE, page_id + "_20270101-120000")
+        self.assertLessEqual(len(name.encode()), 143 - len(".fhls-1234.part"), name)
+        # A short name is the same in both kinds of folder.
+        self.assertEqual(
+            self.filename("1101sui", "a clip", Config.SHORT_OUTPUT_TEMPLATE), self.filename("1101sui", "a clip")
+        )
+
+    def test_only_a_folder_of_shorter_names_gets_the_short_template(self):
+        def template():
+            cmd = DownloaderCore(self.log)._base_cmd("https://x.com/u/status/1", [], sites.X)
+            return cmd[cmd.index("-o") + 1]
+
+        for longest, expected in (
+            (143, Config.SHORT_OUTPUT_TEMPLATE),
+            (255, Config.OUTPUT_TEMPLATE),
+            (-1, Config.OUTPUT_TEMPLATE),  # no limit
+        ):
+            with mock.patch.object(downloader.os, "pathconf", return_value=longest):
+                self.assertEqual(template(), expected, longest)
+        Config.DOWNLOAD_DIR = os.path.join(self.base, "not-there")  # pathconf raises
+        self.assertEqual(template(), Config.OUTPUT_TEMPLATE)
+
+
+@unittest.skipUnless(os.path.exists(REAL_YTDLP), "real yt-dlp not present")
+class TestWhichFormatTheRealYtdlpTakes(Base):
+    """Google Drive and Dropbox give their original file no resolution: sorted by resolution first, one of their smaller
+    re-encodings was taken for it."""
+
+    def taken(self, *formats, url="https://example.com/v"):
+        """The format_id(s) the real yt-dlp takes of *formats* with the app's own -f and -S for *url*."""
+        for f in formats:
+            f.setdefault("protocol", "https")
+            f.setdefault("url", f"http://127.0.0.1:9/{f['format_id']}")
+            f["ext"] = "mp4"
+        path = os.path.join(self.base, "info.json")
+        with open(path, "w", encoding="utf-8") as out:
+            json.dump({"id": "v", "title": "t", "formats": formats}, out)
+        cmd = DownloaderCore(self.log)._base_cmd(url, [], sites.find_site(url))
+        cmd = [REAL_YTDLP, *cmd[1 : cmd.index("--")], "--load-info-json", path, "--simulate", "--print", "format_id"]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def test_a_sites_original_file_is_taken_over_its_re_encodings(self):
+        # Google Drive: the original is only marked as the better one, the re-encodings have a resolution.
+        smaller = [{"format_id": "22", "height": 720}, {"format_id": "37", "height": 1080}]
+        self.assertEqual(self.taken({"format_id": "source", "quality": 1}, *smaller), "source")
+
+    def test_without_a_mark_the_highest_resolution_is_taken_over_https_if_it_can_be(self):
+        formats = [
+            {"format_id": "http-720", "height": 720},
+            {"format_id": "http-1080", "height": 1080},
+            {"format_id": "hls-1080", "height": 1080, "protocol": "m3u8_native"},
+        ]
+        self.assertEqual(self.taken(*formats), "http-1080")
+
+    def test_behind_an_x_link_only_a_file_of_x_itself_is_taken_over_what_is_better(self):
+        hls = (
+            {"format_id": "hls-2160", "height": 2160, "protocol": "m3u8_native", "vcodec": "avc1", "acodec": "none"},
+            {"format_id": "hls-audio", "protocol": "m3u8_native", "vcodec": "none", "acodec": "mp4a"},
+        )
+        of_x = {"format_id": "http-2176", "height": 720, "url": "https://video.twimg.com/ext_tw_video/1/pu/vid/a.mp4"}
+        self.assertEqual(self.taken(of_x, *hls, url="https://x.com/u/status/1"), "http-2176")
+        self.assertEqual(
+            self.taken({"format_id": "http-720p", "height": 720}, *hls, url="https://t.co/AbC123xyz"),
+            "hls-2160+hls-audio",
+        )
 
 
 @unittest.skipUnless(os.path.exists(REAL_YTDLP), "real yt-dlp not present")
@@ -449,6 +531,26 @@ class TestProgressOfADownload(BatchBase):
         self.assertIn("HTTP Error 500", text)
         self.assertNotIn(self.MARK.strip(), text)
         self.assertEqual(self.seen, [("A title", 1, 4), ("A title", 2, 4), None] * 2)  # two attempts
+
+    def test_a_failure_logs_the_errors_last(self):
+        # The log panel keeps the newest lines: the output of a long playlist, logged after the errors, pushed them out.
+        Config.MAX_RETRIES = 1
+        write_fake_ytdlp("""\
+            echo "ERROR: [generic] 5: HTTP Error 403: Forbidden" >&2
+            echo "[download] Finished downloading playlist: feed"
+            printf 'no newline at the end'
+            exit 1""")
+        with self.assertLogs(self.log, "WARNING") as logs:
+            self.assertFalse(self.core.run("https://x.com/u/status/1"))
+        said = [line.partition("yt-dlp: ")[2] for line in logs.output if "yt-dlp: " in line]
+        self.assertEqual(
+            said,
+            [
+                "[download] Finished downloading playlist: feed",
+                "no newline at the end",
+                "ERROR: [generic] 5: HTTP Error 403: Forbidden",
+            ],
+        )
 
     def test_a_report_that_cannot_be_read_does_not_fail_the_download(self):
         write_fake_ytdlp(f"""\
@@ -600,7 +702,11 @@ class TestProgressOfTheRealYtdlp(Base):
     def test_video_and_audio_whose_sizes_the_site_does_not_tell(self):
         self.assert_runs_from_start_to_end(self.download_two_files(lambda size: {}), "標題 🎉")
 
-    def download_two_files(self, sizes) -> list:
+    def test_video_and_audio_of_another_site_behind_an_x_link(self):
+        # A post or t.co link can lead to YouTube, whose video X's format takes in two files as well: one bar for both.
+        self.assert_runs_from_start_to_end(self.download_two_files(lambda size: {}, sites.X), "標題 🎉")
+
+    def download_two_files(self, sizes, site=sites.GENERIC) -> list:
         """What is reported while both are downloaded. They are not merged: the ffmpeg of the tests is a fake one."""
         info = os.path.join(self.base, "info.json")
         formats = [
@@ -626,7 +732,7 @@ class TestProgressOfTheRealYtdlp(Base):
                 },
                 f,
             )
-        cmd = DownloaderCore(self.log)._base_cmd("https://www.youtube.com/watch?v=AbC123", [], sites.GENERIC)
+        cmd = DownloaderCore(self.log)._base_cmd("https://www.youtube.com/watch?v=AbC123", [], site)
         cmd = cmd[: cmd.index("--")] + ["--load-info-json", info]
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
         self.assertEqual(len(os.listdir(Config.DOWNLOAD_DIR)), 2, r.stdout + r.stderr)
@@ -706,6 +812,24 @@ class TestVideosOfOtherSitesWithTheSameFileName(Base):
         self.assertTrue(self.core.run(root + "/friday/watch.html"))
         self.assertEqual(self.downloaded(), sorted([b"monday " * 500, b"friday " * 500]))
 
+    def test_the_next_attempt_does_not_download_the_videos_that_are_there(self):
+        # A page's videos are looked at again (_skip_finished): their files are there, and yt-dlp leaves them.
+        page = (
+            '<html><head><title>P</title></head><body><video src="/a.mp4"></video><video src="/b.mp4"></video></body>'
+        )
+        root = self.serve(
+            {
+                "/p.html": ("text/html", page.encode()),
+                "/a.mp4": ("video/mp4", b"a" * 3000),
+                "/b.mp4": ("video/mp4", b""),
+            }
+        )
+        Config.MAX_RETRIES = 2
+        with self.assertLogs(self.log, "WARNING") as logs:
+            self.assertFalse(self.core.run(root + "/p.html"))
+        self.assertEqual(self.downloaded()[-1:], [b"a" * 3000])
+        self.assertEqual(len([line for line in logs.output if "has already been downloaded" in line]), 1)
+
     def test_the_videos_of_one_page_with_a_long_name_are_all_kept(self):
         # Their ids are "<name>-1" and "<name>-2": cut short to keep the file name under the limit, they must still
         # differ. Uncut, such a name was too long for the file system.
@@ -728,26 +852,58 @@ class TestVideosOfOtherSitesWithTheSameFileName(Base):
     def test_the_result_of_another_extractor_keeps_its_name(self):
         # Sites yt-dlp has an extractor for give every video an id of its own: their names stay as they are.
         info = os.path.join(self.base, "info.json")
-        with open(info, "w", encoding="utf-8") as f:
-            json.dump(
-                {
-                    "id": "AbC123",
-                    "title": "Some title",
-                    "uploader": "Someone",
-                    "ext": "mp4",
-                    "extractor": "youtube",
-                    "extractor_key": "Youtube",
-                    "url": "http://127.0.0.1:9/x.mp4",
-                    "protocol": "http",
-                },
-                f,
-            )
-        url = "https://www.youtube.com/watch?v=AbC123"
-        cmd = self.core._base_cmd(url, [], sites.GENERIC)
-        cmd = cmd[: cmd.index("--")] + ["--load-info-json", info, "--simulate", "--print", "filename"]
+        for extractor, url in (
+            ("Youtube", "https://www.youtube.com/watch?v=AbC123"),
+            ("Youtube", "https://t.co/AbC123xyz"),
+            ("Twitter", "https://x.com/u/status/1"),
+        ):
+            with self.subTest(url):
+                with open(info, "w", encoding="utf-8") as f:
+                    json.dump(
+                        {
+                            "id": "AbC123",
+                            "title": "Some title",
+                            "uploader": "Someone",
+                            "ext": "mp4",
+                            "extractor": extractor.lower(),
+                            "extractor_key": extractor,
+                            "url": "http://127.0.0.1:9/x.mp4",
+                            "protocol": "http",
+                            "format_id": "http-832",
+                        },
+                        f,
+                    )
+                cmd = self.core._base_cmd(url, [], sites.find_site(url))
+                cmd = cmd[: cmd.index("--")] + ["--load-info-json", info, "--simulate", "--print", "filename"]
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(os.path.basename(r.stdout.strip()), "Someone_Some title_AbC123.mp4")
+
+
+@unittest.skipUnless(os.path.exists(REAL_YTDLP), "real yt-dlp not present")
+class TestTheNameOfALiveRecording(Base):
+    """A stream has the same id the next time it is recorded, and yt-dlp's time in its title is cut off a long one: the
+    second recording overwrote the first (measured with the real yt-dlp and ffmpeg: Stop, then Download again)."""
+
+    def name(self, url, live_status):
+        """The file name the real yt-dlp gives *url* with the app's own arguments."""
+        info = {"id": "1abc", "title": "t" * 60, "uploader": "u", "extractor": "test", "extractor_key": "Test"}
+        info.update(url="http://127.0.0.1:9/a.mp4", protocol="http", ext="mp4", live_status=live_status)
+        path = os.path.join(self.base, "info.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(info, f)
+        cmd = DownloaderCore(self.log)._base_cmd(url, [], sites.find_site(url) or sites.GENERIC)
+        cmd = [REAL_YTDLP, *cmd[1 : cmd.index("--")], "--load-info-json", path, "--simulate", "--print", "filename"]
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(os.path.basename(r.stdout.strip()), "Someone_Some title_AbC123.mp4")
+        return os.path.basename(r.stdout.strip())
+
+    def test_a_live_stream_gets_the_time_it_started_and_nothing_else_does(self):
+        started = r"_1abc_\d{8}-\d{6}\.mp4$"
+        for url in ("https://x.com/i/broadcasts/1abc", "https://video.example/live"):
+            self.assertRegex(self.name(url, "is_live"), started)
+            for status in ("was_live", "not_live", None):
+                self.assertNotRegex(self.name(url, status), started, status)
 
 
 class TestOtherSites(FakeToolsBase):
@@ -806,13 +962,13 @@ class TestOtherSites(FakeToolsBase):
         self.assertTrue(any("HTTP Error 403" in line for line in logs.output), logs.output)
         self.assertEqual([line for line in logs.output if "MetadataParser" in line], [])
 
-    def test_only_other_sites_have_their_ids_changed(self):
-        # X numbers its posts: its command line, and its file names, stay as they were.
-        self.assertTrue(self.core.run("https://video.example/v/1"))
-        self.assertTrue(self.core.run("https://x.com/u/status/1"))
-        other, x = (line.split() for line in self.calls())
-        self.assertIn("--parse-metadata", other)
-        self.assertNotIn("--parse-metadata", x)
+    def test_every_url_has_ids_ready_for_the_page_it_may_lead_to(self):
+        # A t.co link, or one in an X post, can lead to any page: of two with one file name, the second was skipped.
+        for url in ("https://video.example/v/1", "https://t.co/AbC123xyz", "https://x.com/u/status/1"):
+            self.assertTrue(self.core.run(url))
+        ids = [[arg for arg in line.split() if arg.startswith("%(extractor)s|")] for line in self.calls()]
+        self.assertEqual([len(found) for found in ids], [1, 1, 1])
+        self.assertEqual(len({found[0] for found in ids}), 3)  # each with the tag of its URL
 
 
 class TestErrorsOfOtherSitesThatRetryingCannotFix(FakeToolsBase):
@@ -848,6 +1004,21 @@ class TestErrorsOfOtherSitesThatRetryingCannotFix(FakeToolsBase):
             with self.subTest(message=message[:40]):
                 self.fail_with(message)
                 self.assertEqual(self.attempts("https://video.example/v/1"), 1)
+
+    def test_one_video_of_a_list_failing_for_good_does_not_end_the_retries(self):
+        other = "ERROR: [vimeo] 2: Unable to download webpage: HTTP Error 503"
+        for error in (self.DRM, "ERROR: Postprocessing: Conversion failed!"):
+            with self.subTest(error[:40]):
+                self.fail_with(f"{error}\n{other}")
+                self.assertEqual(self.attempts("https://video.example/list"), Config.MAX_RETRIES)
+
+    def test_an_error_that_goes_on_over_more_lines_counts_whole(self):
+        self.fail_with(
+            "ERROR: [generic] 1: This video is not available from your location due to geo restriction\n"
+            "This video is available in Japan.\n"
+            "You might want to use a VPN or a proxy server (with --proxy) to workaround."
+        )
+        self.assertEqual(self.attempts("https://video.example/v/1"), 1)
 
     def test_x_keeps_its_own_list(self):
         self.fail_with(self.GEO)
@@ -885,6 +1056,8 @@ class TestTheNotLoggedInHintIsForGuestsOnly(FakeToolsBase):
         return [line for line in logs.output if "not logged into" in line]
 
     def test_no_hint_when_the_login_cookies_were_sent(self):
+        with open(cookies_path(), "w") as f:
+            f.write(".x.com\tTRUE\t/\tTRUE\t0\tauth_token\tA\n.x.com\tTRUE\t/\tTRUE\t0\tct0\tB\n")
         self.assertEqual(self.hints(["--cookies", cookies_path()]), [])
 
     def test_a_guest_still_gets_the_hint(self):
@@ -909,6 +1082,27 @@ class TestErrorsThatRetryingCannotFix(FakeToolsBase):
                     exit 1""")
                 self.assertFalse(self.core.run("https://x.com/u/status/1"))
                 self.assertEqual(len(self.calls()) - before, 1)
+
+    def test_an_error_that_only_follows_another_does_not_make_it_worth_retrying(self):
+        # yt-dlp's words for a segment that cannot be had, and what is printed about a full disk when ffmpeg downloads.
+        segment = "ERROR: \\n[download] Got error: HTTP Error {}\\nERROR: fragment 2 not found, unable to continue"
+        ended = "ERROR: ffmpeg exited with code 228"
+        for stderr, tries in (
+            (segment.format("404: Not Found"), 1),
+            (segment.format("503: Service Unavailable"), Config.MAX_RETRIES),
+            ("av_interleaved_write_frame(): No space left on device\\n" + ended, 1),
+            ("WARNING: HTTP Error 404: Not Found\\n" + ended, Config.MAX_RETRIES),
+            # Of a list, ffmpeg's download is a failure of its own, whatever the video before it failed of.
+            ("ERROR: a: HTTP Error 404: Not Found\\n[https] Server returned 503\\n" + ended, Config.MAX_RETRIES),
+        ):
+            with self.subTest(stderr):
+                before = len(self.calls())
+                write_fake_ytdlp(f"""\
+                    echo run >> "$(dirname "$0")/calls.log"
+                    printf '%b\\n' "{stderr}" >&2
+                    exit 1""")
+                self.assertFalse(self.core.run("https://x.com/u/status/1"))
+                self.assertEqual(len(self.calls()) - before, tries)
 
 
 class TestUndecodableOutput(FakeToolsBase):
@@ -1035,6 +1229,13 @@ class TestLeftoversOfSegmentedDownloads(FakeToolsBase):
     def left(self):
         return sorted(name for name in os.listdir(self.base) if name.startswith(("v.mp4", "other")))
 
+    def test_a_part_file_the_run_has_gone_on_with_and_finished_is_not_missed(self):
+        open(os.path.join(self.base, "v.mp4.part"), "w").close()  # of an earlier run
+        self.fake("exit 1", part="mv v.mp4.part v.mp4")
+        with self.assertLogs(self.log, "INFO") as logs:
+            self.assertFalse(self.core.run(self.URL))
+        self.assertEqual([line for line in logs.output if "Cannot delete" in line], [])
+
     def test_a_failed_run_takes_its_leftovers_and_nothing_else(self):
         self.fake("exit 1")
         self.assertFalse(self.core.run(self.URL))
@@ -1056,6 +1257,16 @@ class TestLeftoversOfSegmentedDownloads(FakeToolsBase):
             self.core.run(self.URL)
         self.assertEqual(self.left(), ["other.mp4.part"])
 
+    def test_so_does_a_run_that_went_on_with_an_unfinished_download(self):
+        # Left by a run that was killed: this one has written to it, and its note can be wrong now.
+        for name in ("v.mp4.part", "v.mp4.ytdl"):
+            path = os.path.join(self.base, name)
+            open(path, "w").close()
+            os.utime(path, (1_000_000_000, 1_000_000_000))
+        self.fake("exit 1", part="echo more >> v.mp4.part")
+        self.assertFalse(self.core.run(self.URL))
+        self.assertEqual(self.left(), ["other.mp4.part"])
+
     def test_a_live_recording_and_a_finished_download_are_left_alone(self):
         for fragments, ending, ok in (("unknown (live)", "exit 1", False), ("60", "exit 0", True)):
             with self.subTest(fragments=fragments, ending=ending):
@@ -1068,6 +1279,402 @@ class TestLeftoversOfSegmentedDownloads(FakeToolsBase):
         with self.assertLogs(self.log, "WARNING") as logs:
             self.assertFalse(self.core.run(self.URL))
         self.assertTrue(any("Cannot delete" in line and "v.mp4.part (" in line for line in logs.output), logs.output)
+
+
+class TestLeftoversOfAConversion(FakeToolsBase):
+    """yt-dlp writes a converted file under the name of the finished video. What a failed or stopped conversion left was
+    taken for that video by the next run: an empty or unplayable file counted as downloaded."""
+
+    URL = "https://x.com/u/status/1"
+    # done.webm was converted and then deleted by yt-dlp, v.webm was not; x.mp4 is not in the download folder.
+    ALL = ("done.mp4", "elsewhere/x.mp4", "elsewhere/x.webm", "mine.mp4", "v.mp4", "v.webm")
+
+    def fake(self, ending, make="touch v.mp4"):
+        """yt-dlp's lines as it starts three conversions, and the files of each, then *ending*."""
+        write_fake_ytdlp(f"""\
+            cd "$(dirname "$0")"
+            echo "$@" >> calls.log
+            for name in done v elsewhere/x; do
+                printf '[VideoRemuxer] Remuxing video from webm to mp4; Destination: %s/%s.mp4\\n' "$PWD" "$name"
+            done
+            mkdir -p elsewhere
+            {make}
+            touch done.mp4 v.webm elsewhere/x.webm elsewhere/x.mp4 mine.mp4
+            {ending}
+            """)
+
+    def left(self):
+        return tuple(name for name in self.ALL if os.path.exists(os.path.join(self.base, name)))
+
+    def test_a_failed_one_is_deleted_and_not_tried_again(self):
+        self.fake('echo "ERROR: Postprocessing: Conversion failed!" >&2; exit 1')
+        with self.assertLogs(self.log, "WARNING") as logs:
+            self.assertFalse(self.core.run(self.URL))
+        self.assertEqual(self.left(), tuple(name for name in self.ALL if name != "v.mp4"))
+        self.assertEqual(len(self.calls()), 1)
+        self.assertTrue(any("Deleted the unfinished conversion" in line and "v.webm" in line for line in logs.output))
+
+    def test_so_is_a_stopped_one(self):
+        ProcessManager.clear_cancel()
+        self.addCleanup(ProcessManager.clear_cancel)
+        self.fake("sleep 30")
+
+        def stop_once_there():
+            end = time.time() + 10
+            while not os.path.exists(os.path.join(self.base, "mine.mp4")) and time.time() < end:
+                time.sleep(0.02)
+            ProcessManager.cancel()
+
+        threading.Thread(target=stop_once_there, daemon=True).start()
+        with self.assertRaises(CancelRequested):
+            self.core.run(self.URL)
+        self.assertEqual(self.left(), tuple(name for name in self.ALL if name != "v.mp4"))
+
+    def test_so_is_that_of_a_file_whose_ending_is_in_capitals(self):
+        # yt-dlp keeps such an ending: "x.MKV" becomes "x.MKV.mp4".
+        write_fake_ytdlp("""\
+            cd "$(dirname "$0")"
+            echo "[VideoRemuxer] Remuxing video from mkv to mp4; Destination: $PWD/x.MKV.mp4"
+            touch x.MKV x.MKV.mp4
+            exit 1
+            """)
+        self.assertFalse(self.core.run(self.URL))
+        self.assertEqual(glob.glob("x.*", root_dir=self.base), ["x.MKV"])
+
+    def test_a_download_that_went_well_keeps_everything(self):
+        self.fake("exit 0")
+        self.assertTrue(self.core.run(self.URL))
+        self.assertEqual(self.left(), self.ALL)
+
+    def test_one_that_cannot_be_deleted_is_reported(self):
+        self.fake("exit 1", make="mkdir -p v.mp4")  # unlink() refuses a folder
+        with self.assertLogs(self.log, "WARNING") as logs:
+            self.assertFalse(self.core.run(self.URL))
+        self.assertTrue(any("Cannot delete" in line and "v.mp4 (" in line for line in logs.output), logs.output)
+
+
+class TestAPageCannotNameFilesToDelete(FakeToolsBase):
+    """yt-dlp prints the title of a playlist as the page has it, line breaks included: a page can write any line of the
+    output, and the cleanup after a failed run goes by those lines. cookies.txt could be deleted that way."""
+
+    def test_what_was_there_before_stays(self):
+        mine = ("cookies.txt", "v.mp4", "v.mp4.part", "v.mp4.part-Frag1", "v.mp4.ytdl", "v.webm", "other/x.mp4.part")
+        os.mkdir(os.path.join(self.base, "other"))
+        for name in mine:
+            open(os.path.join(self.base, name), "w").close()
+        write_fake_ytdlp("""\
+            cd "$(dirname "$0")"
+            echo "[VideoRemuxer] Remuxing video from txt to mp4; Destination: $PWD/cookies.txt"
+            echo "[VideoRemuxer] Remuxing video from webm to mp4; Destination: $PWD/v.mp4"
+            printf '[hlsnative] Total fragments: 3\\n[download] Destination: %s/v.mp4\\n' "$PWD"
+            printf '[hlsnative] Total fragments: 3\\n[download] Destination: %s/other/x.mp4\\n' "$PWD"
+            exit 1
+            """)
+        self.assertFalse(self.core.run("https://x.com/u/status/1"))
+        self.assertEqual([name for name in mine if not os.path.exists(os.path.join(self.base, name))], [])
+
+    def test_nor_is_a_file_named_as_both_ends_of_a_conversion(self):
+        # One that appears during the run, so nothing else protects it.
+        write_fake_ytdlp("""\
+            cd "$(dirname "$0")"
+            touch mine.mp4
+            echo "[VideoRemuxer] Remuxing video from mp4 to mp4; Destination: $PWD/mine.mp4"
+            exit 1
+            """)
+        self.assertFalse(self.core.run("https://x.com/u/status/1"))
+        self.assertTrue(os.path.exists(os.path.join(self.base, "mine.mp4")))
+
+
+class TestAVideoTheContainerCannotHold(BatchBase):
+    """A site's original file can be one that mp4 cannot hold: WMV, VP8, a GIF, an .mkv with subtitles. It was there,
+    complete, and the URL still went to failed_urls.txt."""
+
+    URL = "https://x.com/u/status/1"
+    NO_FIT = "ERROR: Postprocessing: [out#0/mp4 @ 0x5] Could not write header (incorrect codec parameters ?): Invalid"
+
+    def fake(self, *errors, convert=True, end="exit 1"):
+        """yt-dlp downloads v.wmv, starts to convert it (unless it is a merge that fails) and reports *errors*."""
+        start = 'echo "[VideoRemuxer] Remuxing video from wmv to mp4; Destination: $PWD/v.mp4"; touch v.mp4'
+        write_fake_ytdlp("\n".join([
+            'cd "$(dirname "$0")"', 'echo "$@" >> calls.log', "touch v.wmv", start if convert else ":",
+            *(f'echo "{error}" >&2' for error in errors), end,
+        ]))  # fmt: skip
+
+    def test_it_stays_as_it_was_downloaded_and_counts(self):
+        for words in (
+            self.NO_FIT,
+            "ERROR: Postprocessing: Error initializing output stream 0:0 --",
+        ):  # ffmpeg before 6.1
+            with self.subTest(words):
+                self.fake("WARNING: something else", words)
+                with self.assertLogs(self.log, "INFO") as logs:
+                    self.assertTrue(self.core.run(self.URL))
+                self.assertEqual(glob.glob("v.*", root_dir=self.base), ["v.wmv"])
+                self.assertTrue(any("mp4 cannot hold" in line for line in logs.output), logs.output)
+                self.assertEqual([line for line in logs.output if line.startswith("ERROR")], [])
+
+    def test_what_is_not_complete_or_has_failed_otherwise_does_not_count(self):
+        damaged = "ERROR: Postprocessing: Error opening input files: Invalid data found when processing input"
+        for errors, convert in (((damaged,), True), ((self.NO_FIT, damaged), True), ((self.NO_FIT,), False)):
+            with self.subTest(errors, convert=convert):
+                self.fake(*errors, convert=convert)
+                self.assertFalse(self.core.run(self.URL))
+                self.assertTrue(os.path.exists(os.path.join(self.base, "v.wmv")))
+
+    def test_warnings_of_several_lines_are_no_failure(self):
+        # yt-dlp's warning that it is old goes on over lines that do not start with "WARNING", and PyInstaller has its own.
+        old = "WARNING: Your yt-dlp version is older than 90 days!\n         It is strongly recommended to update it."
+        self.fake(old, "[PYI-7:WARNING] Failed to remove temporary directory", self.NO_FIT)
+        self.assertTrue(self.core.run(self.URL))
+
+    def test_a_video_that_may_still_be_missing_does_not_count(self):
+        crash = "Traceback (most recent call last):"
+        for errors, end in (((self.NO_FIT,), "kill -9 $$"), ((self.NO_FIT, crash), "exit 1")):
+            with self.subTest(errors, end=end):
+                self.fake(*errors, end=end)
+                self.assertFalse(self.core.run(self.URL))
+
+    def test_a_full_disk_is_not_taken_for_it(self):
+        self.fake(self.NO_FIT.replace("Invalid", "No space left on device"))
+        self.assertEqual(self.run_batch([self.URL]), [self.URL])
+
+    def test_another_video_of_the_list_is_tried_again(self):
+        self.fake(self.NO_FIT, "ERROR: [generic] b: Unable to download webpage: HTTP Error 500")
+        self.assertFalse(self.core.run(self.URL))
+        self.assertEqual(len(self.calls()), Config.MAX_RETRIES)
+
+
+class TestTheNextAttemptAtAList(FakeToolsBase):
+    """One video of a playlist that failed made the next attempt look at all of them again, page after page."""
+
+    def test_leaves_out_only_the_finished_videos_whose_id_can_mean_no_other(self):
+        write_fake_ytdlp("""\
+            skip=
+            while [ $# -gt 0 ]; do
+                case $1 in
+                    --print-to-file) note=$3 ;;
+                    --match-filters) skip="${skip:+$skip }$2" ;;
+                esac
+                shift
+            done
+            echo "${skip:-none}" >> "$(dirname "$0")/calls.log"
+            printf '%s\\n' '{"extractor": "youtube", "extractor_key": "Youtube", "id": "a", "playlist_id": "PL1"}' \
+                '{"extractor": "html5", "extractor_key": "HTML5MediaEmbed", "id": "view-1", "playlist_id": "view"}' \
+                '{"extractor": "Bluesky", "extractor_key": "Bluesky", "id": "post", "playlist_id": "post"}' \
+                '{"extractor": "youtube", "extractor_key": "Youtube", "id": "9"}' \
+                '{"extractor": "youtube", "extractor_key": "Youtube", "id": "no (plain) id"}' \
+                '{"extractor": "cut off' >> "$note"
+            exit 1
+            """)
+        Config.MAX_RETRIES = 2
+        for _ in range(2):
+            self.assertFalse(self.core.run("https://video.example/list"))
+        # The second: a video passes with another id, or of another site than the finished ones'.
+        other_site = "ie_key!~=?^Youtube$ & extractor_key!~=?^Youtube$"
+        self.assertEqual(self.calls(), ["none", f"id!~=^(?:a|9)$ {other_site}"] * 2)
+
+    def test_finished_videos_of_several_sites_are_left_to_yt_dlp(self):
+        finished = "".join(
+            json.dumps({"extractor": key.lower(), "extractor_key": key, "id": key}) + "\n"
+            for key in ("Youtube", "Vimeo")
+        )
+        self.assertEqual(downloader._skip_finished(finished), [])
+
+    def test_the_list_of_them_fits_in_one_argument(self):
+        video = {"extractor": "youtube", "extractor_key": "Youtube"}
+        finished = "".join(json.dumps({**video, "id": f"video{n:06}"}) + "\n" for n in range(20000))
+        pattern = downloader._skip_finished(finished)[1]
+        self.assertLess(len(pattern), 128 * 1024)
+        self.assertRegex(pattern, r"\|video\d{6}\)\$$")
+
+    def test_the_lines_about_the_videos_left_out_are_not_kept(self):
+        # Each has the whole filter in it: of a long list, that is more than the memory can take.
+        title = "[download] Destination: does not pass filter (id!~=x), skipping ...mp4\n"  # a video, named so
+        with self.core._follow_progress() as (stdout, printed):
+            os.write(stdout, b"[download] a does not pass filter (ie_key!~=?^X$) | (id!~=^(?:1)$), skipping ..\n")
+            os.write(stdout, title.encode())
+        self.assertEqual(printed, [title])
+
+
+@unittest.skipUnless(os.path.exists(REAL_YTDLP), "real yt-dlp not present")
+class TestTheNextAttemptWithTheRealYtdlp(Base):
+    """Which videos of a list the second attempt looks at. The two sites and the list are a yt-dlp plugin: a site with
+    an extractor of its own cannot be served from here."""
+
+    PLUGIN = r"""
+from yt_dlp.extractor.common import InfoExtractor
+
+
+class InAmberTestAIE(InfoExtractor):
+    _VALID_URL = r"https?://127\.0\.0\.1:\d+/(?P<site>a)/(?P<id>\d+)"
+    _RETURN_TYPE = "video"  # as real sites say: only then does yt-dlp skip an entry without looking at it
+
+    def _real_extract(self, url):
+        site, video_id = self._match_valid_url(url).group("site", "id")
+        page = self._download_webpage(url, video_id)
+        media = url.rsplit("/", 2)[0] + "/media/" + site
+        return {"id": video_id, "title": f"video of {site}, {page}", "url": media, "ext": "mp4"}
+
+
+class InAmberTestBIE(InAmberTestAIE):
+    _VALID_URL = r"https?://127\.0\.0\.1:\d+/(?P<site>b)/(?P<id>\d+)"
+
+
+class InAmberTestListIE(InfoExtractor):
+    _VALID_URL = r"https?://127\.0\.0\.1:\d+/list/(?P<id>named|bare|renamed)"
+
+    def _real_extract(self, url):
+        kind, root = self._match_id(url), url.split("/list/")[0]
+        a = {} if kind == "renamed" else {"ie": InAmberTestAIE, "video_id": "101"}
+        b = {"ie": InAmberTestBIE, "video_id": "101"} if kind == "named" else {}
+        return self.playlist_result([self.url_result(root + "/a/101", **a), self.url_result(root + "/b/101", **b)], kind)
+"""
+
+    def test_the_next_attempt_takes_the_missing_video_and_only_that(self):
+        plugin = os.path.join(os.environ["HOME"], "yt-dlp-plugins", "inamber-test")
+        extractors = os.path.join(plugin, "yt_dlp_plugins", "extractor")
+        os.makedirs(extractors)
+        self.addCleanup(shutil.rmtree, plugin)
+        with open(os.path.join(extractors, "inambertest.py"), "w") as f:
+            f.write(self.PLUGIN)
+        self.install_fake_tools()
+        shutil.copy(REAL_YTDLP, Config.YT_DLP_EXE)
+        Config.RETRY_DELAY = 0
+        requests = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append(self.path)
+                refused = self.path == "/media/b" and requests.count(self.path) == 1
+                # A page's title changes each time it is fetched, as one with a count of views in it does.
+                media = self.path.startswith("/media/")
+                body = (self.path * 500 if media else f"{requests.count(self.path)} views").encode()
+                self.send_response(403 if refused else 200)
+                self.send_header("Content-Type", "video/mp4" if media else "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        # "named": the list says which id of which site each entry is; "bare": it gives only the URL of the second;
+        # "renamed": only the URL of either.
+        for kind in ("named", "bare", "renamed"):
+            with self.subTest(kind):
+                requests.clear()
+                Config.DOWNLOAD_DIR = os.path.join(self.base, kind)
+                self.assertTrue(DownloaderCore(self.log).run(f"http://127.0.0.1:{server.server_port}/list/{kind}"))
+                self.assertEqual(len(os.listdir(Config.DOWNLOAD_DIR)), 2)
+                self.assertEqual(requests.count("/media/b"), 2)  # the first attempt failed
+                self.assertEqual(requests.count("/media/a"), 1)  # finished: not downloaded again
+                # Where the list names it, its page is not even fetched again.
+                self.assertEqual(requests.count("/a/101"), 2 if kind == "renamed" else 1)
+
+
+@unittest.skipUnless(os.path.exists(REAL_YTDLP), "real yt-dlp not present")
+class TestAListOfPagesWithTheRealYtdlp(Base):
+    """Two pages of a feed, both named "view.html": their videos have the same ids (yt-dlp numbers them on each page)."""
+
+    def test_every_video_is_fetched_also_after_one_has_failed(self):
+        self.install_fake_tools()
+        shutil.copy(REAL_YTDLP, Config.YT_DLP_EXE)
+        Config.DOWNLOAD_DIR = os.path.join(self.base, "downloads")
+        Config.RETRY_DELAY = 0
+        refused = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/feed.rss":
+                    base = f"http://127.0.0.1:{self.server.server_port}"
+                    links = "".join(f"<item><link>{base}/{day}/view.html</link></item>" for day in ("mon", "fri"))
+                    status, body = 200, f"<rss version='2.0'><channel><title>f</title>{links}</channel></rss>"
+                    kind = "application/rss+xml"
+                elif self.path.endswith("view.html"):
+                    day = self.path.split("/")[1]
+                    videos = "".join(f"<video src='/{day}/{name}.mp4'></video>" for name in "ab")
+                    status, body, kind = 200, f"<html><title>{day}</title><body>{videos}</body></html>", "text/html"
+                else:
+                    status, body, kind = 200, "0" * 2000, "video/mp4"
+                    if self.path == "/fri/b.mp4" and not refused:
+                        refused.append(self.path)
+                        status = 403
+                self.send_response(status)
+                self.send_header("Content-Type", kind)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body.encode())
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        self.assertTrue(DownloaderCore(self.log).run(f"http://127.0.0.1:{server.server_address[1]}/feed.rss"))
+        self.assertEqual(refused, ["/fri/b.mp4"])  # the first attempt failed
+        self.assertEqual(len(os.listdir(Config.DOWNLOAD_DIR)), 4)
+
+
+@unittest.skipUnless(os.path.exists(REAL_YTDLP), "real yt-dlp not present")
+class TestAConversionTheRealYtdlpCannotFinish(Base):
+    """The line _CONVERSION looks for is yt-dlp's own, and so is how it reports the error of ffmpeg (_CANNOT_HOLD). The
+    ffmpeg here writes part of the new file and fails."""
+
+    FFMPEG = """#!/bin/sh
+    case " $* " in *" -bsfs "*) echo "ffmpeg version 8.0 Copyright"; exit 0 ;; esac
+    for out; do :; done
+    printf half > "${out#file:}"
+    cat "$(dirname "$0")/error.txt" >&2
+    exit 1
+    """
+
+    def test_the_download_is_kept_and_nothing_under_the_name_of_the_video(self):
+        self.install_fake_tools()
+        shutil.copy(REAL_YTDLP, Config.YT_DLP_EXE)
+        with open(Config.FFMPEG_EXE, "w") as f:
+            f.write(textwrap.dedent(self.FFMPEG))
+        Config.DOWNLOAD_DIR = os.path.join(self.base, "downloads")
+        Config.RETRY_DELAY = 0
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "video/webm")
+                self.send_header("Content-Length", "5000")
+                self.end_headers()
+                try:
+                    self.wfile.write(b"\0" * 5000)
+                except OSError:
+                    pass  # yt-dlp looks at the start of a file first
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_address[1]}/clip.webm"
+        no_fit = (
+            "Could not find tag for codec vp8\nCould not write header (incorrect codec parameters ?): Invalid argument"
+        )
+        for error, counts, failures in (("Conversion failed!", False, 1), (no_fit, True, 0)):
+            with self.subTest(error):
+                with open(os.path.join(self.base, "error.txt"), "w") as f:
+                    f.write(error + "\n")
+                with self.assertLogs(self.log, "WARNING") as logs:
+                    self.assertEqual(DownloaderCore(self.log).run(url), counts)
+                self.assertEqual([os.path.splitext(name)[1] for name in os.listdir(Config.DOWNLOAD_DIR)], [".webm"])
+                failed = [line for line in logs.output if "Download failed (attempt" in line]
+                self.assertEqual(len(failed), failures, logs.output)
 
 
 class TestListFileIsNotRewrittenNeedlessly(FakeToolsBase):
@@ -1320,6 +1927,109 @@ class TestNetworkDown(BatchBase):
         pending = self.run_batch(urls)
         self.assertEqual(read_lines(Config.FAILED_FILE), urls)  # not mistaken for a network problem
         self.assertEqual(pending, [])
+
+    def test_the_words_of_libcurl_count_too(self):
+        # yt-dlp reaches TikTok, Vimeo, Instagram and others through curl_cffi, whose errors are libcurl's: with the
+        # network down, a batch of such URLs went into failed_urls.txt.
+        write_fake_ytdlp("""\
+            echo "$@" >> "$(dirname "$0")/calls.log"
+            case "${@: -1}" in
+              *host*)  error="(6) Could not resolve host: video.example (Could not contact DNS servers)" ;;
+              *proxy*) error="(5) Could not resolve proxy: proxy.example (Could not contact DNS servers)" ;;
+              *)       error="(7) Failed to connect to video.example:443 after 0 ms: Could not connect to server" ;;
+            esac
+            echo "ERROR: [generic] v: Unable to download webpage: Failed to perform, curl: $error." >&2
+            exit 1""")
+        urls = [f"https://video.example/{kind}" for kind in ("host", "proxy", "connect", "host/2")]
+        self.assertEqual(self.run_batch(urls), urls)
+        self.assertEqual(len(self.calls()), 3 * Config.MAX_RETRIES)  # stopped after the 3rd URL
+        self.assertFalse(os.path.exists(Config.FAILED_FILE))
+
+
+class TestWhatEveryUrlWouldMeetStopsTheBatch(BatchBase):
+    """A full disk, a download folder that has gone or a yt-dlp that cannot run used to fail one URL after the other:
+    the whole list went to failed_urls.txt."""
+
+    def urls(self, *words):
+        return [f"https://x.com/{word}/status/{i}" for i, word in enumerate(words, 1)]
+
+    def fake(self, word, *lines):
+        """yt-dlp doing *lines* for a URL with *word* in it, and downloading every other URL."""
+        script = "; ".join(lines)
+        write_fake_ytdlp(f"""\
+            case "${{@: -1}}" in *{word}*) {script} ;; esac""")
+
+    def assert_stops_at(self, word):
+        urls = self.urls("ok", word, "ok")
+        with self.assertLogs("inamber", "ERROR") as logs:
+            self.assertEqual(self.run_batch(urls), urls[1:])
+        self.assertEqual(read_lines(Config.LIST_FILE), urls[1:])
+        self.assertFalse(os.path.exists(Config.FAILED_FILE))
+        self.assertTrue(any("2 URL(s) stay in the list" in line for line in logs.output), logs.output)
+        return logs.output
+
+    def test_a_full_disk(self):
+        self.fake("full", 'echo "ERROR: unable to write data: [Errno 28] No space left on device" >&2', "exit 1")
+        self.assert_stops_at("full")
+
+    def test_a_used_up_quota(self):
+        self.fake("quota", 'echo "ERROR: unable to write data: [Errno 122] Disk quota exceeded" >&2', "exit 1")
+        self.assert_stops_at("quota")
+
+    def test_a_yt_dlp_that_is_gone(self):
+        self.fake("vanish", 'mv "$0" "$0.away"', 'echo "ERROR: HTTP Error 500" >&2', "exit 1")
+        self.assert_stops_at("vanish")
+
+    def test_a_yt_dlp_that_cannot_start(self):
+        # What PyInstaller prints when the temporary folder has no room to unpack yt-dlp in.
+        self.fake("broken", 'echo "[PYI-7:ERROR] Failed to extract entry: _brotli.so." >&2', "exit 255")
+        self.assert_stops_at("broken")
+
+    def test_a_url_too_long_to_pass_to_yt_dlp_does_not_stop_the_others(self):
+        self.assertFalse(self.core.run("https://video.example/" + "a" * 200_000))
+        self.assertFalse(self.core.stops_batch)
+
+    def test_a_download_folder_that_has_gone(self):
+        Config.DOWNLOAD_DIR = os.path.join(self.base, "videos")
+        self.fake("unplug", 'mv "$(dirname "$0")/videos" "$(dirname "$0")/away"', 'echo "ERROR: x" >&2', "exit 1")
+        output = self.assert_stops_at("unplug")
+        self.assertTrue(any("Cannot use the download folder" in line for line in output), output)
+
+    def test_the_folder_is_looked_at_before_the_cleanup_makes_room_again(self):
+        # What a failed segmented download leaves is deleted at once: a full disk can seem to have room after that.
+        part = os.path.join(self.base, "v.mp4.part")
+        write_fake_ytdlp("""\
+            printf '[hlsnative] Total fragments: 3\\n[download] Destination: %s/v.mp4\\n' "$(dirname "$0")"
+            touch "$(dirname "$0")/v.mp4.part"
+            echo "ERROR: fragment 2 not found, unable to continue" >&2
+            exit 1""")
+
+        def full_while_the_part_is_there(path):
+            return ("write", "No space left on device") if os.path.exists(part) else None
+
+        with mock.patch.object(downloader, "folder_problem", full_while_the_part_is_there):
+            self.assertFalse(self.core.run("https://x.com/u/status/1"))
+        self.assertFalse(os.path.exists(part))
+        self.assertTrue(self.core.stops_batch)
+
+    def test_an_error_of_one_url_does_not_stop_it(self):
+        errors = (
+            "ERROR: unable to open for writing: [Errno 36] File name too long: 'x.mp4.part'",
+            "ERROR: unable to download video data: HTTP Error 404: Not Found",
+            "ERROR: unable to open for writing: [Errno 13] Permission denied: 'x.mp4.part'",
+            # A full disk that did not matter: the cache of yt-dlp is in the home folder.
+            "WARNING: Writing cache failed: [Errno 28] No space left on device\nERROR: HTTP Error 500",
+            "WARNING: Writing cache failed: Traceback\nOSError: [Errno 28] No space left on device\nERROR: private",
+            "[PYI-7:WARNING] Failed to remove temporary directory: /tmp/_MEI1\nERROR: HTTP Error 500",
+            "[PYI-7:ERROR] Failed to execute script '__main__' due to unhandled exception!",
+        )
+        for error in errors:
+            with self.subTest(error=error):
+                self.fake("bad", f"""printf '%b\\n' "{error}" >&2""", "exit 1")
+                urls = self.urls("ok", "bad", "ok")
+                self.assertEqual(self.run_batch(urls), [])
+                self.assertEqual(read_lines(Config.FAILED_FILE), [urls[1]])
+                os.remove(Config.FAILED_FILE)
 
 
 class TestCancel(BatchBase):

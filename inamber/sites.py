@@ -12,14 +12,35 @@ from urllib.parse import urlsplit
 
 # Splits glued pastes such as "https://a/1https://b/2" before every scheme (in any case, like Site.matches).
 _URL_START_RE = re.compile(r"(?=https?://)", re.IGNORECASE)
+# "?u=", "&u=" or "#u=" at the end of a URL: a parameter still without a value, so a URL right behind it is its value.
+# The "=" that ends a value ("?igsh=MWx4NmE5==") is not one.
+_EMPTY_PARAMETER = re.compile(r"[?&#][^=&#?/]*=$")
 # Copied along from web pages (zero-width spaces and joiners, byte order marks); never part of a URL.
 _INVISIBLE = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff"))
 # Punctuation of the text around a URL: "(https://t.co/x),", "see https://t.co/x.", "「https://x.com/u/status/1」<...".
 # Not "…": it marks a URL cut short in display text, and without it that would be another, shorter one.
-_TRAILING_PUNCTUATION = ".,;:!?'\"()[]{}<>，。、；：！？（）「」『』【】《》〈〉“”‘’"
+_TRAILING_PUNCTUATION = ".,;:!?'\"()[]{}<>，。、；：！？（）「」『』【】《》〈〉“”‘’・"
 # In no URL anyone can download: control characters (subprocess refuses a NUL in an argument) and "…", which display
 # text puts where it cut a link short.
 _NOT_IN_A_URL = re.compile(r"[\x00-\x1f\x7f\u2026]")
+_ASCII = re.compile(r"[!-~]*")
+# What ends a URL also without a space behind it: the quotes and angle brackets of markup (<a href="…">, JSON)...
+_MARKUP = re.compile(r'["<>`]')
+# ... and Chinese punctuation ("https://a.example/1，很好看"). A URL that holds such a mark itself (".../wiki/甲（乙）") is
+# cut short there; from the address bar of a browser it comes encoded. What stays whole: a media file name
+# (".../影片（完整版）.mp4"), and "。" in a host and quotes in a path in front of an ASCII character, which are in some
+# real URLs ("www.example。com", ".../the-kids’-show").
+_MARKS = "，！？；：、「」『』【】《》〈〉（）～｜。“”‘’"
+# The extensions yt-dlp takes for those of media (MEDIA_EXTENSIONS and its manifests).
+_MEDIA = (
+    "3g2|3gp|aac|aiff|alac|ape|asf|avi|divx|f4a|f4b|f4f|f4m|f4v|flac|flv|m3u8|m4a|m4b|m4p|m4r|m4v|mk3d|mka|mkv|mov|mp3"
+    "|mp4|mpd|mpeg|mpg|oga|ogg|ogv|ogx|opus|smil|spx|ts|vorbis|wav|weba|webm|wma|wmv"
+)
+_URL_WITHOUT_TEXT = re.compile(
+    rf"https?://(?:[^/?#{_MARKS}]+|。(?=[!-~]))*"
+    rf"(?:[/?#](?:.*\.(?:{_MEDIA})(?![0-9a-z]))?(?:[^{_MARKS}]+|[“”‘’](?=[!-~]))*)?",
+    re.IGNORECASE,
+)
 
 
 def _hostname(url: str) -> str:
@@ -56,13 +77,16 @@ class Site:
     def matches(self, url: str) -> bool:
         """True if this site can download *url*."""
         # A scheme or host in capitals is the same URL (typed, or capitalised by a phone); url_prefixes are lowercase.
-        # No downloadable URL has a character of _NOT_IN_A_URL, whatever the site says.
-        if not url.lower().startswith(self.url_prefixes) or _NOT_IN_A_URL.search(url):
+        if not url.lower().startswith(self.url_prefixes):
             return False
         if self.canonical_url is not None:
-            return self.canonical_url.match(url) is not None
-        # Nothing tells which of its URLs such a site can download: any with a host.
-        return bool(_hostname(url))
+            if not self.canonical_url.match(url):
+                return False
+            # An ellipsis in the text behind the URL does not cut it short: "https://x.com/u/status/1太好笑了…"
+            url = url[: _ASCII.match(url).end() + 1]
+        # No downloadable URL has a character of _NOT_IN_A_URL, whatever the site says. Nothing else tells which of its
+        # URLs a site without a canonical_url can download: any with a host.
+        return bool(_hostname(url)) and not _NOT_IN_A_URL.search(url)
 
     def claims(self, url: str) -> bool:
         """True if *url* is on a host of url_prefixes or a subdomain of one (x.com, pic.x.com, t.co): a page there that
@@ -118,13 +142,15 @@ X = Site(
     # What the X extractors of yt-dlp take (measured), and only that: a post (/<user>/status/<id>, /i/web/status/<id>,
     # /statuses/<id>; /video/1, /photo/1 ... are stripped), a broadcast or Space, a card or video page, a t.co short
     # link. Other pages of X (the home page, a profile, a search) go to yt-dlp's generic extractor and fail. The id or
-    # code must end there: cut at anything else, a short link would become another one.
+    # code must end there: before a letter, a digit, "-", "_", "%", "." or "⋯" it goes on or was cut short, and the
+    # part in front of it would be another post or short link. Anything else is text written straight behind the URL
+    # ("https://x.com/u/status/1和", "**https://t.co/AbC**").
     canonical_url=re.compile(
         r"^(https?://(?:www\.|mobile\.|m\.)?(?:x|twitter)\.com/"
         r"(?:(?:i/web|[^/]+)/status(?:es)?/\d+|statuses/\d+|i/(?:broadcasts|spaces)/[0-9a-z]+"
         r"|i/cards/tfw/v1/\d+|i/videos(?:/tweet)?/\d+)"
-        r"|https?://t\.co/[0-9a-z]+)(?=[/?#]|$)",
-        re.IGNORECASE,
+        r"|https?://t\.co/[0-9a-z]+)(?![0-9a-z_%.\u22ef-])",
+        re.IGNORECASE | re.ASCII,  # ASCII: "１０分鐘" behind an id is not part of it
     ),
     non_retryable=(
         "No video could be found",
@@ -137,9 +163,10 @@ X = Site(
     ),
     login_error="No video could be found",
     login_hint="Please log into x.com in your browser, then restart the downloader.",
-    # X serves every resolution as one progressive mp4 over https: taken first, it needs no merge and no HLS. Elsewhere
-    # such a file is often only a small one (YouTube's is format 18, 360p), so the other sites get Config.FORMAT.
-    ytdlp_format="best[protocol^=http]/bestvideo+bestaudio/best",
+    # X serves every resolution as one progressive mp4 over https ("http-<bitrate>"): taken first, it needs no merge and
+    # no HLS. Only from X's own host: a post or t.co link can lead to another site, where a progressive file is often only
+    # a small one (YouTube's 360p, Vimeo's "http-720p").
+    ytdlp_format="best[format_id^=http][url*=.twimg.com]/bv*+ba/b",
 )
 
 SITES: list[Site] = [X]
@@ -186,14 +213,17 @@ def normalize_url(url: str) -> str:
 
 
 def _split_glued(token: str) -> list[str]:
-    """*token* cut before every "http(s)://", except where the URL before it ends in "=": "?u=https://b.example/v" is
-    the value of a query parameter, part of that URL. (Text before a URL is not one: "url=https://..." is still cut.)"""
+    """*token* cut before every "http(s)://", except where it is the value of a parameter of the URL before it, as in
+    "?u=https://b.example/v": it stays part of that URL. (Text before a URL is not one: "url=https://..." is still
+    cut.)"""
     parts: list[str] = []
+    last = ""  # the piece before this one: a parameter at the end of parts[-1] is all in it
     for piece in _URL_START_RE.split(token):
-        if parts and parts[-1].endswith("=") and parts[-1].lower().startswith(("http://", "https://")):
+        if parts and _EMPTY_PARAMETER.search(last) and parts[-1].lower().startswith(("http://", "https://")):
             parts[-1] += piece
         else:
             parts.append(piece)
+        last = piece
     return parts
 
 
@@ -204,17 +234,23 @@ def extract_urls(text: str) -> list[str]:
       queue box splits them (str.splitlines()), which keeps the lines without a URL through a batch.
     - Tokens are split on whitespace, so notes after a URL are not passed to yt-dlp.
     - URLs pasted back-to-back without a separator are split apart; a URL in the query of another stays in it.
-    - Punctuation of the text around a URL, and invisible characters copied from a web page, are not part of it.
+    - Punctuation and markup around a URL, Chinese text behind it from a punctuation mark on, and invisible characters
+      copied from a web page are not part of it.
     - ".../status/1", ".../status/1/video/1" and ".../status/1?s=20" count as one URL (an X post); on other sites the
       query is part of the URL (".../watch?v=A" and ".../watch?v=B" are two).
     """
     urls: list[str] = []
     seen: set[str] = set()
-    for line in text.translate(_INVISIBLE).splitlines():
+    # "……" is punctuation of Chinese text; where a link is cut short, there is one "…" (see _NOT_IN_A_URL). It is
+    # taken out before anything else, so that no file name named in a remark behind it (".mp3") takes the remark along.
+    for line in text.translate(_INVISIBLE).replace("……", " ").replace("⋯⋯", " ").splitlines():
         if line.lstrip().startswith("#"):
             continue
         for token in line.split():
             for part in _split_glued(token):
+                part = _MARKUP.split(part, maxsplit=1)[0]
+                if url := _URL_WITHOUT_TEXT.match(part):
+                    part = url[0]
                 part = part.rstrip(_TRAILING_PUNCTUATION)
                 site = find_site(part)  # once: normalize_url() looks it up again, and this runs on every key press
                 if site:

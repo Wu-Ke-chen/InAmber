@@ -26,6 +26,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "msg_dir_bad_name": "This path has unsupported characters. Choose another folder.\n{path}",
         "msg_settings_busy": "Cannot change settings while downloading.",
         "msg_force_close": "Exiting now may damage the file being downloaded.\nExit anyway?",
+        "msg_close_unsaved": "The list could not be saved: changes to it will be lost.\nExit anyway?",
+        "msg_list_unreadable": "A list file could not be read and was renamed.\nWhat it holds is not in the list:\n{files}",
         "msg_no_valid_url": "Paste a URL to download first.",
         "settings_title": "Settings",
         "settings_sidebar_header": "SETTINGS",
@@ -93,6 +95,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "msg_dir_bad_name": "路徑含有不支援的字元，請改選其他資料夾。\n{path}",
         "msg_settings_busy": "下載中，無法變更設定。",
         "msg_force_close": "現在離開可能損毀下載中的檔案。\n確定要離開嗎？",
+        "msg_close_unsaved": "清單沒有存到，尚未存檔的變更會遺失。\n確定要離開嗎？",
+        "msg_list_unreadable": "清單檔無法讀取，已改名保留。\n裡面的內容沒有放進清單：\n{files}",
         "msg_no_valid_url": "請先貼上要下載的網址。",
         "settings_title": "設定",
         "settings_sidebar_header": "設定",
@@ -163,8 +167,12 @@ LOG_TRANSLATIONS_ZH: dict[str, str] = {
     "UI callback failed": "介面回呼執行失敗",
     "yt-dlp update check failed.": "yt-dlp 更新檢查失敗。",
     "Failed to load initial list: %s": "載入初始清單失敗：%s",
+    "%s could not be read and is kept as %s. What it holds is not in the list.": (
+        "%s 無法讀取，已改名為 %s 保留，裡面的內容沒有放進清單。"
+    ),
     "Loaded %d unfinished URL(s) from %s.": "已載入 %d 個未完成的網址（來源：%s）。",
     "Cannot save download_queue.txt: %s": "無法儲存 download_queue.txt：%s",
+    "Cannot start the download: %s": "無法開始下載：%s",
     "User forced termination. Cleaning up background processes...": "使用者強制終止程式，正在清理背景程序...",
     "Received signal %d, closing.": "收到訊號 %d，正在關閉。",
     "Application closed.": "應用程式已關閉。",
@@ -222,6 +230,12 @@ LOG_TRANSLATIONS_ZH: dict[str, str] = {
     "! Cannot delete %s (%s): delete it before downloading this video again, or it may come out damaged.": (
         "! 無法刪除 %s（%s）：再次下載這支影片前請先刪掉它，否則影片可能損壞。"
     ),
+    "! Deleted the unfinished conversion %s; what it was made from is kept: %s": (
+        "! 已刪除未完成的轉檔 %s；轉檔用的原始檔保留在：%s"
+    ),
+    "! %s cannot hold this kind of video: the file stays as it was downloaded, nothing is re-encoded.": (
+        "! %s 裝不下這種影片格式：保留下載到的原始檔，沒有重新壓縮。"
+    ),
     "✗ Cannot execute yt-dlp: %s": "✗ 無法執行 yt-dlp：%s",
     "✗ Download failed (attempt %d/%d): return code %d": "✗ 下載失敗（第 %d/%d 次嘗試）：返回碼 %d",
     "Hint: This error usually means you are not logged into %s.": "提示：此錯誤通常表示您尚未登入 %s。",
@@ -232,6 +246,9 @@ LOG_TRANSLATIONS_ZH: dict[str, str] = {
     "Cannot reset download_queue.txt: %s": "無法重置 download_queue.txt：%s",
     "Dependencies missing, download aborted.": "缺少必要相依套件，下載已中止。",
     "Cannot use the download folder %s: %s": "無法使用下載資料夾 %s：%s",
+    "The next URLs would fail the same way; stopping. %d URL(s) stay in the list.": (
+        "後面的網址也會遇到同樣的問題，已停止；%d 個網址保留在清單中。"
+    ),
     "Processing [%d/%d]: %s": "正在處理 [%d/%d]：%s",
     "Task complete! Successfully downloaded %d / %d video(s).": "任務完成！成功下載 %d / %d 部影片。",
     "Some URLs failed to download. Check failed_urls.txt for details.": (
@@ -256,12 +273,17 @@ LOG_TRANSLATIONS_ZH: dict[str, str] = {
     "! No browser logged into %s was detected.": "! 未偵測到已登入 %s 的瀏覽器。",
     "Failed to read Firefox cookies: %s": "讀取 Firefox cookies 失敗：%s",
     "! Cannot write %s: %s": "! 無法寫入 %s：%s",
+    "! Cannot copy %s for yt-dlp: %s": "! 無法為 yt-dlp 複製 %s：%s",
+    "! %s: %d line(s) are not in the Netscape format and are left out, the first is line %d.": (
+        "! %s：有 %d 行不是 Netscape 格式，已略過，第一個在第 %d 行。"
+    ),
     "✓ Browser cookies available (%s), will be used automatically": "✓ 瀏覽器 cookies 可用（%s），將自動使用",
     "! Could not read any cookies from %s (Settings → Advanced): other sites are downloaded as a guest.": (
         "! 無法從 %s 讀到任何 cookies（設定 → 進階）：其他網站將以訪客身分下載。"
     ),
-    "! yt-dlp failed to extract cookies from %s, trying fallback...": "! yt-dlp 無法從 %s 擷取 cookies，正在嘗試備用方案...",
-    "Using unverified cookies from %s.": "使用來自 %s 的未驗證 cookies。",
+    "! yt-dlp did not get the %s login from %s, trying fallback...": (
+        "! yt-dlp 取不到 %s 的登入（瀏覽器：%s），正在嘗試備用方案..."
+    ),
     "! Cannot acquire cookies, will attempt download as guest (success rate is extremely low).": (
         "! 無法取得 cookies，將以訪客身分嘗試下載（成功率極低）。"
     ),

@@ -11,6 +11,9 @@ case "$*" in
     *) echo "usage: sh tools/check.sh [--gui]" >&2; exit 2 ;;
 esac
 unset CDPATH    # with it set, cd may go somewhere else
+# A git that runs this script (a hook, "rebase --exec", "bisect run") points every git command at its own repository
+# through these: the tests' git, in its throw-away repositories, then changed that one. tests/common.py drops them too.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_PREFIX GIT_CONFIG_PARAMETERS
 cd "$(dirname "$0")/.." || exit 1
 
 # The bundled runtime, prepared the way start.sh does it (keep in sync with start.sh): not below a path with ':', one
@@ -55,7 +58,9 @@ if ! unpacked; then
     if ! unpacked; then                         # the one that held the lock may have done it
         echo "Unpacking $BUNDLE ..."
         rm -rf "${RUNTIME:?}"
-        if ! { mkdir -p "$RUNTIME" && tar -xzf "$BUNDLE" -C "$RUNTIME" && touch "$RUNTIME/.unpacked"; }; then
+        link="--exclude=./lib/*/_sysconfigdata__$ARCH-linux-gnu.py"    # the bundle's one symbolic link: see start.sh
+        if ! { mkdir -p "$RUNTIME" && { tar -xzf "$BUNDLE" -C "$RUNTIME" "$link" 2>/dev/null ||
+                tar -xzf "$BUNDLE" -C "$RUNTIME"; } && : > "$RUNTIME/.unpacked"; }; then
             echo "cannot unpack $BUNDLE"; echo "CHECK tests=0 skipped=0 lint=n/a -> FAIL"; exit 1
         fi
     fi
@@ -118,11 +123,14 @@ add_warnings() {    # prints the report of a linter that failed and counts its w
     [ "$found" -gt 0 ] || found=1    # a failure that names no line (a broken config) still counts
     lint=$((lint + found))
 }
-# A missing linter and a warning both exit 1, so ask for its version first.
-if ! python3 -m pyflakes --version >/dev/null 2>&1; then
+# A missing linter and a warning both exit 1, so ask for its version first. An activated .venv puts its own python3,
+# without pyflakes, first on PATH: the system's has it, as the package python3-pyflakes.
+python=python3
+"$python" -m pyflakes --version >/dev/null 2>&1 || python=/usr/bin/python3
+if ! "$python" -m pyflakes --version >/dev/null 2>&1; then
     echo "pyflakes is not available; install it: sudo apt install python3-pyflakes"
     missing=1
-elif ! report=$(python3 -m pyflakes inamber tests 2>&1); then
+elif ! report=$("$python" -m pyflakes inamber tests 2>&1); then
     add_warnings "$report"
 fi
 if ! uv run --frozen ruff --version >/dev/null 2>&1; then

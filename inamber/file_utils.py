@@ -78,16 +78,21 @@ def folder_problem(path: str) -> tuple[str, str] | None:
 
     code "name":  yt-dlp (-P) would not write where we point it: it expands $VAR / ${VAR} and strips
                   surrounding spaces; a name that is not valid UTF-8 cannot be stored in settings.json.
-    code "write": nothing can be created in it. os.access() lies on network and ACL file systems, so a
-                  real file is created and removed.
+    code "write": nothing can be written to it. os.access() lies on network and ACL file systems, so a
+                  real file is written and removed: with 4 KiB in it, as an empty one can be made on a full
+                  disk or over a quota.
     """
     problem = folder_name_problem(path)
     if problem:
         return problem
     probe = os.path.join(path, f".xdl-write-test-{uuid.uuid4().hex}")
     try:
-        os.close(os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-        os.unlink(probe)
+        fd = os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with open(fd, "wb") as f:
+                f.write(bytes(4096))
+        finally:
+            os.unlink(probe)
     except OSError as e:
         return "write", e.strerror or str(e)
     return None

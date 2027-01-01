@@ -4,8 +4,11 @@ PATH holds only those tools, so a launcher that reaches for python3, sudo, pip, 
 and the script runs under `sh` (dash on most systems, so bash-only syntax fails too).
 """
 
+import fnmatch
+import glob
 import os
 import platform
+import shlex
 import shutil
 import stat
 import subprocess
@@ -14,10 +17,24 @@ import tempfile
 import time
 import unittest
 
-from common import PROJECT, SANDBOX
+from common import PROJECT, SANDBOX, skip_where_check_sh_cannot_run
 
 ARCH = platform.machine()
-BASIC_TOOLS = ("sh", "tar", "gzip", "uname", "dirname", "mkdir", "rm", "touch", "tail", "sleep", "nohup", "grep")
+BASIC_TOOLS = (
+    "sh",
+    "tar",
+    "gzip",
+    "uname",
+    "dirname",
+    "readlink",
+    "mkdir",
+    "rm",
+    "tail",
+    "sleep",
+    "nohup",
+    "grep",
+)
+LINK_TARGET = f"_sysconfigdata__linux_{ARCH}-linux-gnu.py"
 STAYS_ALIVE = '#!/bin/sh\necho "$(pwd)|$*" >> started.log\nexec sleep 3\n'
 
 
@@ -33,13 +50,21 @@ class TestLauncher(unittest.TestCase):
             os.symlink(shutil.which(tool), os.path.join(self.tools, tool))
 
     def make_bundle(self, python: str = STAYS_ALIVE, mode: int = 0o755):
-        """A bundle whose bin/python is the given script."""
+        """A bundle whose bin/python is the given script, with the one symbolic link of the real bundles and its target."""
         script = os.path.join(self.tools, "python-script")
         with open(script, "w") as f:
             f.write(python)
         os.chmod(script, mode)
         with tarfile.open(self.bundle, "w:gz") as tar:
-            tar.add(script, arcname="bin/python")
+            tar.add(script, arcname="./bin/python")
+            tar.add(script, arcname=f"./lib/python3.13/{LINK_TARGET}")
+            link = tarfile.TarInfo(f"./lib/python3.13/_sysconfigdata__{ARCH}-linux-gnu.py")
+            link.type, link.linkname = tarfile.SYMTYPE, LINK_TARGET
+            tar.addfile(link)
+
+    def unpacked_files(self) -> list[str]:
+        """What is beside the symbolic link of the bundle, or the link as well if it was unpacked."""
+        return os.listdir(os.path.join(self.unpacked, "lib", "python3.13"))
 
     def add_tool(self, name: str, script: str):
         path = os.path.join(self.tools, name)
@@ -47,10 +72,10 @@ class TestLauncher(unittest.TestCase):
             f.write(script)
         os.chmod(path, 0o755)
 
-    def launch(self) -> subprocess.CompletedProcess:
+    def launch(self, script: str = "start.sh", cwd: str | None = None) -> subprocess.CompletedProcess:
         return subprocess.run(
-            ["sh", "start.sh"],
-            cwd=self.project,
+            ["sh", script],
+            cwd=cwd or self.project,
             env={"PATH": self.tools, "DISPLAY": ":0"},
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
@@ -112,6 +137,39 @@ class TestLauncher(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("bundled-runtime/linux-", result.stdout)
         self.assertEqual(self.started(), [])
+
+    def test_the_runtime_is_unpacked_without_its_symbolic_link(self):
+        # On a disk without symbolic links (exFAT) tar failed on this one, an unused alias, and nothing started
+        # (measured).
+        self.make_bundle()
+        result = self.launch()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.unpacked_files(), [LINK_TARGET])
+        self.assertEqual(len(self.started()), 1)
+
+    def test_a_tar_that_does_not_know_exclude_still_unpacks(self):
+        # Some builds of busybox have no --exclude (Ubuntu's, for one): they unpack as before.
+        self.make_bundle()
+        os.remove(os.path.join(self.tools, "tar"))  # a link: writing through it would change the real tar
+        self.add_tool(
+            "tar",
+            "#!/bin/sh\n"
+            'case "$*" in *--exclude*) echo "tar: unrecognized option" >&2; exit 1 ;; esac\n'
+            f'exec {shlex.quote(shutil.which("tar"))} "$@"\n',
+        )
+        result = self.launch()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn("unrecognized", result.stdout)
+        self.assertEqual(len(self.started()), 1)
+
+    def test_the_bundles_hold_no_link_but_the_one_left_out(self):
+        # A rebuild that brings another link would fail on exFAT again: leave it out too (start.sh, tools/check.sh).
+        for bundle in glob.glob(os.path.join(PROJECT, "bundled-runtime", "linux-*.tar.gz")):
+            arch = os.path.basename(bundle).removeprefix("linux-").removesuffix(".tar.gz")
+            with self.subTest(arch), tarfile.open(bundle) as tar:
+                links = [member.name for member in tar if member.issym() or member.islnk()]
+                left_out = f"./lib/*/_sysconfigdata__{arch}-linux-gnu.py"  # as start.sh tells tar
+                self.assertEqual([name for name in links if not fnmatch.fnmatch(name, left_out)], [])
 
     def test_a_folder_that_cannot_run_programs_is_explained(self):
         # A noexec mount (a USB stick, a shared partition) fails like a file without the execute bit: access(2) says no.
@@ -180,6 +238,41 @@ class TestLauncher(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertFalse(os.path.exists(old))
 
+    def run_check_sh(self, python3: str) -> str:
+        """What tools/check.sh prints, with the script *python3* first on PATH and "tests" that pass at once. It prepares
+        the runtime the way start.sh does, then tests and lints."""
+        skip_where_check_sh_cannot_run(self)
+        self.make_bundle('#!/bin/sh\nprintf "Ran 1 test in 0.1s\\n\\nOK\\n"\n')
+        os.mkdir(os.path.join(self.project, "tools"))
+        shutil.copy(os.path.join(PROJECT, "tools", "check.sh"), os.path.join(self.project, "tools"))
+        self.add_tool("python3", "#!/bin/sh\n" + python3)
+        result = subprocess.run(
+            ["sh", "tools/check.sh", "--gui"],  # --gui: without a virtual display
+            cwd=self.project,
+            env={"PATH": f"{self.tools}:{os.environ['PATH']}"},
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        self.assertIn("CHECK tests=1 ", result.stdout, result.stderr)
+        self.assertEqual(self.unpacked_files(), [LINK_TARGET])
+        return result.stdout
+
+    def test_check_sh_finds_pyflakes_with_a_virtual_environment_active(self):
+        # An activated .venv (VS Code does that) puts its python3, without pyflakes, first on PATH: all tests ran, then
+        # "pyflakes is not available".
+        system = ["/usr/bin/python3", "-m", "pyflakes", "--version"]
+        if not os.path.exists(system[0]) or subprocess.run(system, capture_output=True, check=False).returncode:
+            self.skipTest("the system's python3 has no pyflakes")
+        printed = self.run_check_sh('echo "No module named pyflakes" >&2\nexit 1\n')
+        self.assertNotIn("pyflakes is not available", printed)
+
+    def test_check_sh_takes_the_pyflakes_of_the_python_on_path_where_it_has_one(self):
+        # Installed with pip, as under pyenv or in CI: the system's python3 does not have it then.
+        printed = self.run_check_sh('[ "$3" = --version ] || { echo "inamber/x.py:1:1: found by this one"; exit 1; }\n')
+        self.assertIn("found by this one", printed)
+
     def test_a_second_launch_waits_while_another_one_unpacks(self):
         # A double click on the first start ran two launchers that unpacked into the same folder at once, and one of
         # them started the program on a runtime that was still being written (measured: 4 rounds of 15).
@@ -226,6 +319,23 @@ class TestLauncher(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual(len(self.started()), 1)
         self.assertFalse(os.path.exists(lock))
+
+    def test_a_symbolic_link_to_the_script_starts_the_program_in_the_project(self):
+        # Made on the desktop, say: "$0" names the link, so the launcher looked for its files next to the link, said this
+        # CPU has no bundled runtime, and ran whatever tkinter.py lay there (measured).
+        self.make_bundle()
+        desktop = tempfile.mkdtemp(prefix="desktop_", dir=SANDBOX)
+        link = os.path.join(desktop, "InAmber")
+        os.symlink(os.path.relpath(os.path.join(self.project, "start.sh"), desktop), link)
+        chain = os.path.join(desktop, "a link to the link")
+        os.symlink(link, chain)
+        here = os.path.realpath(self.project)
+        for n, script in enumerate((link, chain), 1):
+            with self.subTest(script=os.path.basename(script)):
+                result = self.launch(script, cwd=desktop)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(self.started(), [f"{here}|-m inamber"] * n)
+        self.assertEqual(sorted(os.listdir(desktop)), ["InAmber", "a link to the link"])  # nothing was made there
 
     def test_cdpath_leads_neither_the_script_nor_bin_python_astray(self):
         # With CDPATH set, cd looks there first, and with "." in it (a common setting) dash and bash print where they

@@ -1,6 +1,7 @@
 """Download logic: DownloaderCore (one URL, with retries) and DownloadThread (a whole batch)."""
 
 import contextlib
+import errno
 import glob
 import hashlib
 import json
@@ -9,13 +10,14 @@ import os
 import re
 import subprocess
 import threading
-from typing import NamedTuple
+import time
+from typing import NamedTuple, TextIO
 
 from .config import Config
 from .cookies import BrowserCookieManager
 from .dependencies import EnvManager
 from .file_utils import folder_problem
-from .sites import GENERIC, Site, X, find_site
+from .sites import Site, X, find_site
 from .system import (
     CancelRequested,
     ProcessManager,
@@ -36,9 +38,18 @@ NETWORK_ERRORS = (
     "Connection refused",
     "Connection reset",
     "timed out",
+    # libcurl's words: yt-dlp reaches TikTok, Vimeo, Instagram and others through it (curl_cffi).
+    "Could not resolve host",
+    "Could not resolve proxy",
+    "Failed to connect to",
 )
 # Consecutive network failures after which a batch stops instead of working through the whole queue.
 OFFLINE_STREAK_LIMIT = 3
+# What yt-dlp and ffmpeg say when nothing more fits on a disk (ENOSPC, EDQUOT): the next URL would not fit either.
+_DISK_FULL_ERRORS = ("No space left on device", "Disk quota exceeded")
+# PyInstaller's own errors, printed when yt-dlp cannot even start (a full temporary folder, a broken file). "Failed to
+# execute script" is a crash of a yt-dlp that has started: that one is about the URL.
+_CANNOT_START = re.compile(r"^\[PYI-\d+:ERROR\] (?!Failed to execute script)", re.MULTILINE)
 # yt-dlp's extractors that may name a video after the URL of the page or file it came from: the generic one, and those
 # that never take a URL of their own but read media off a page it fetched (_VALID_URL = False, as listed by yt-dlp
 # 2026.11.24). Some of the latter only pass a video on to its site's extractor, whose name the result then carries.
@@ -56,8 +67,9 @@ PAGE_EXTRACTORS = (
     "Viously",
 )
 
-# Config.FORMAT mostly gets a video in two files, the video and then its audio, and yt-dlp's reports on one of them say
-# nothing about the other. These arguments note, before the download, how many there are and their size together.
+# A video mostly comes in two files, the video and then its audio (Config.FORMAT, and X's format for a video of another
+# site), and yt-dlp's reports on one of them say nothing about the other. These arguments note, before the download, how
+# many there are and their size together.
 _NOTE_BOTH_FILES = (
     "--parse-metadata",
     ("before_dl:%(requested_formats&2|1)s %(filesize_approx|0)s:%(inamber_files)s %(inamber_size)s"),
@@ -77,9 +89,29 @@ _PROGRESS_TEMPLATE = f"download:{_PROGRESS_MARK}[" + ", ".join(_PROGRESS_FIELDS)
 # yt-dlp numbers the lines ("2: ...") when it downloads several files at the same time.
 _PROGRESS_LINE = re.compile(rf"(?:\d+: )?{re.escape(_PROGRESS_MARK)}(.*)")
 
+# What is left of a download that has not ended, see _remove_segmented_leftovers().
+_UNFINISHED = re.compile(r"\.(?:part(?:-Frag.*)?|ytdl)$")
 # The two lines yt-dlp prints as it starts a file that comes in segments (HLS, DASH) and has an end. A live stream says
 # "unknown (live)" instead of a number and is not matched: what has been recorded of it stays.
 _SEGMENTED = re.compile(r"\[\w+\] Total fragments: \d+.*\n\[download\] Destination: (.+)")
+
+# The line yt-dlp prints as it starts to convert a download ("x.webm") to MERGE_FORMAT. It writes the new file under the
+# name of the finished video ("x.mp4") right away, and deletes the download only when the conversion has worked.
+_CONVERSION = re.compile(r"^\[VideoRemuxer\] Remuxing video from (\w+) to \w+; Destination: (.+)$", re.MULTILINE)
+# The error of one that failed because MERGE_FORMAT cannot hold what is in the download: WMV, VP8, a GIF or the subtitles
+# of an .mkv in mp4. The download is complete: yt-dlp converts only what it has finished. (The second is what ffmpeg
+# says before 6.1.)
+_CANNOT_HOLD = re.compile(
+    rf"^ERROR: Postprocessing: (?!.*(?:{'|'.join(_DISK_FULL_ERRORS)}))"
+    r".*(?:Could not write header|Error initializing output stream)"
+)
+# A line of yt-dlp's stderr that says something failed. Warnings, which can go on over more lines, do not.
+_FAILURE = re.compile(r"ERROR|Traceback |\[PYI-\d+:ERROR\]")
+# Errors that say something has ended, and not why: on its own, each would count as one that retrying could help with.
+# Of a segment yt-dlp cannot get, the error before says why ("Got error: HTTP Error 404"); where ffmpeg downloads, it has
+# printed why before yt-dlp says that it ended.
+_SEGMENT_GONE = re.compile(r"ERROR: fragment \d+ not found, unable to continue")
+_FFMPEG_ENDED = "ERROR: ffmpeg exited with code "
 
 # The most videos taken of any list an X link leads to (-I, see _base_cmd). A post holds 4, and 4 more in a post it
 # quotes, but a link in a post can lead to anything, a whole YouTube channel among it.
@@ -88,23 +120,76 @@ _X_LIST_LIMIT = 8
 _LIST_AT_LIMIT = re.compile(rf"Downloading {_X_LIST_LIMIT} items(?: of (\d+))?$")
 
 
-def _remove_segmented_leftovers(output: str, logger: logging.Logger) -> None:
+def _last_change(path: str) -> int | None:
+    """When *path* was last changed; None if it is not there."""
+    try:
+        return os.lstat(path).st_mtime_ns
+    except OSError:
+        return None
+
+
+def _files_before() -> dict[str, int | None] | None:
+    """What is in the download folder before yt-dlp starts, for _delete_leftover(): of an unfinished download, which the
+    run may go on with, when it was last changed; 0 for any other file. None if the folder cannot be read."""
+    try:
+        names = os.listdir(Config.DOWNLOAD_DIR)
+    except FileNotFoundError:
+        names = []  # yt-dlp makes it
+    except OSError:
+        return None
+    return {n: _last_change(os.path.join(Config.DOWNLOAD_DIR, n)) if _UNFINISHED.search(n) else 0 for n in names}
+
+
+def _delete_leftover(path: str, before: dict[str, int | None], logger: logging.Logger) -> bool:
+    """Deletes *path*, a leftover of this run of yt-dlp; False if there is none or it cannot be deleted (which is logged).
+
+    *path* comes from yt-dlp's output, and that repeats titles of web pages, line breaks included: a page can write any
+    line of it and name any file. So nothing is deleted outside the download folder, and nothing that was there *before*
+    (see _files_before), except an unfinished download that this run has gone on with."""
+    folder, name = os.path.split(path)
+    if folder != Config.DOWNLOAD_DIR or before.get(name) in (0, _last_change(path)):
+        return False
+    try:
+        os.unlink(path)
+    except FileNotFoundError:  # yt-dlp has gone on with it and renamed it
+        return False
+    except OSError as e:
+        logger.warning(
+            "! Cannot delete %s (%s): delete it before downloading this video again, or it may come out damaged.",
+            path,
+            e,
+        )
+        return False
+    return True
+
+
+def _remove_segmented_leftovers(output: str, before: dict[str, int | None], logger: logging.Logger) -> None:
     """Deletes what a segmented download that failed or was stopped left behind. yt-dlp resumes one by its own note of
     how far it came ("x.mp4.ytdl"), which can be wrong after a full disk or a stop: the video then has parts missing or
     double and counts as downloaded. *output* is what this run of yt-dlp printed: only files it names are touched."""
     for path in _SEGMENTED.findall(output):
         for leftover in (f"{path}.ytdl", f"{path}.part", *glob.glob(glob.escape(f"{path}.part-Frag") + "*")):
-            try:
-                os.unlink(leftover)
-            except FileNotFoundError:
-                pass  # not every run leaves all of them
-            except OSError as e:
+            _delete_leftover(leftover, before, logger)
+
+
+def _remove_unfinished_conversions(output: str, before: dict[str, int | None], logger: logging.Logger) -> list[str]:
+    """Deletes what a conversion that failed or was stopped left behind: the next run of yt-dlp took it for the finished
+    video, and an empty or unplayable file counted as downloaded. What it was made from stays: returns those files."""
+    kept = []
+    for source_ext, path in _CONVERSION.findall(output):
+        name = os.path.splitext(path)[0]
+        source = f"{name}.{source_ext}"
+        if not os.path.isfile(source) and name.lower().endswith(f".{source_ext}"):
+            source = name  # yt-dlp converts "x.MKV", in capitals, to "x.MKV.mp4"
+        # With the source gone the conversion has worked.
+        # Nor is a line naming one file as both yt-dlp's: it would delete that file and say that it was kept.
+        if os.path.dirname(path) == Config.DOWNLOAD_DIR and os.path.isfile(source) and source != path:
+            kept.append(source)
+            if _delete_leftover(path, before, logger):
                 logger.warning(
-                    "! Cannot delete %s (%s): delete it before downloading this video again, or it may come out "
-                    "damaged.",
-                    leftover,
-                    e,
+                    "! Deleted the unfinished conversion %s; what it was made from is kept: %s", path, source
                 )
+    return kept
 
 
 class Progress(NamedTuple):
@@ -162,6 +247,68 @@ def _own_id_for_page_results(url: str) -> list[str]:
     return ["--parse-metadata", f"%(extractor)s|%(id).40B_{tag}%(playlist_index&-{{}}|)s:^({extractors})\\|(?P<id>.+)$"]
 
 
+# What yt-dlp notes of each video it has finished, for _skip_finished().
+_FINISHED_TEMPLATE = "after_move:%(.{extractor,extractor_key,id,playlist_id})j"
+# The ids _skip_finished() hands to yt-dlp, and how long their list may be: one argument holds at most 128 KiB (Linux),
+# and with a longer one yt-dlp would not start.
+_PLAIN_ID = re.compile(r"[\w-]+", re.ASCII)
+_SKIP_LIMIT = 100_000
+# Lines of yt-dlp about the program's own arguments, not kept: "[MetadataParser]" (--parse-metadata, e.g. "Could not
+# interpret ..." for a result _own_id_for_page_results is not about), and what --print-to-file and --match-filters
+# (_skip_finished) make it print. The last come for every video left out, each with the whole filter in it: of a long
+# list, that is more than the memory can take. It is known by its end too: a title can hold its words.
+_ABOUT_OUR_ARGUMENTS = re.compile(
+    r"^\[MetadataParser\]|^\[info\] Writing '%\(\.\{|does not pass filter \((?:id|ie_key)!~=.*\), skipping \.\.$"
+)
+
+
+def _skip_finished(finished: str) -> list[str]:
+    """yt-dlp arguments for a further attempt at a playlist: to leave out the videos that are finished, as yt-dlp noted
+    them in *finished* (_FINISHED_TEMPLATE).
+
+    A video is taken for a finished one only with the same id on the same site: a video of another site can have that id.
+    It is left out before yt-dlp looks at it where the list gives both, otherwise once it has looked (yt-dlp knows a
+    video it has only by its file name, which may have changed). Not left out are those of PAGE_EXTRACTORS (numbered
+    anew on each page), one that has the id of the list it is in (a Bluesky post and the post it quotes: both would be
+    left out), and any where the finished videos are of several sites: what is there already under the same name, yt-dlp
+    does not download twice. (--download-archive is not used: it also leaves out, within one attempt, the second video of
+    an id.)
+    """
+    ids, sites = {}, set()  # each id once, in order
+    for line in finished.splitlines():
+        try:
+            video = json.loads(line)
+        except ValueError:  # cut short: yt-dlp was killed while it wrote
+            continue
+        video_id = str(video.get("id"))
+        if (
+            video.get("extractor") not in PAGE_EXTRACTORS
+            and video.get("id") != video.get("playlist_id")
+            and _PLAIN_ID.fullmatch(video_id)
+        ):
+            ids[video_id] = None
+            sites.add(str(video.get("extractor_key")))
+    if len(sites) != 1:
+        return []
+    pattern = "|".join(ids)
+    if len(pattern) > _SKIP_LIMIT:
+        pattern = pattern[:_SKIP_LIMIT].rpartition("|")[0]
+    # A video passes if one of the two lets it: its id is none of these, or its site is another one. The site is "ie_key"
+    # where the list names the video, and "extractor_key" once yt-dlp has looked at it; "?" passes the one not there.
+    site = re.escape(sites.pop())
+    other_site = f"ie_key!~=?^{site}$ & extractor_key!~=?^{site}$"
+    return ["--match-filters", f"id!~=^(?:{pattern})$", "--match-filters", other_site]
+
+
+def _output_template() -> str:
+    """Config.OUTPUT_TEMPLATE, or the shorter one for a download folder whose file names must be shorter."""
+    try:
+        longest = os.pathconf(Config.DOWNLOAD_DIR, "PC_NAME_MAX")
+    except OSError:  # the folder is gone: the download fails, and _follow_progress() finds out why
+        return Config.OUTPUT_TEMPLATE
+    return Config.SHORT_OUTPUT_TEMPLATE if 0 < longest < 255 else Config.OUTPUT_TEMPLATE
+
+
 class DownloaderCore:
     def __init__(
         self,
@@ -175,6 +322,11 @@ class DownloaderCore:
         self._cookie_mgrs = dict(cookie_managers or {})  # Site.name -> manager
         self._on_progress = on_progress
         self.network_failure = False  # the last run() failed because the network is down
+        self.stops_batch = False  # the last run() failed for a reason every URL would meet: disk, folder, yt-dlp
+        # Of the last run of yt-dlp, see _follow_progress(): what is wrong with the download folder, and the downloads
+        # that stayed as they were because their conversion failed.
+        self._folder_problem: tuple[str, str] | None = None
+        self._unconverted: list[str] = []
 
     def cookies_for(self, site: Site) -> BrowserCookieManager:
         mgr = self._cookie_mgrs.get(site.name)
@@ -220,16 +372,19 @@ class DownloaderCore:
             # A segment yt-dlp cannot get fails the download. By default it is left out, and a video with a hole in it,
             # or only its beginning, counts as downloaded.
             "--abort-on-unavailable-fragments",
+            *_NOTE_BOTH_FILES,
+            # Of an ffmpeg that fails to merge or convert, yt-dlp reports the last line: "Conversion failed!". Without
+            # ffmpeg's lesser messages that line says why, "No space left on device" among others (_DISK_FULL_ERRORS).
+            "--postprocessor-args",
+            "ffmpeg:-loglevel error",
         ]
-        if not (site and site.ytdlp_format):
-            cmd.extend(_NOTE_BOTH_FILES)
         cmd.extend(cookie_args)
         cmd.extend(
             [
                 "-P",
                 Config.DOWNLOAD_DIR,
                 "-o",
-                Config.OUTPUT_TEMPLATE,
+                _output_template(),
                 "--merge-output-format",
                 Config.MERGE_FORMAT,
                 "--remux-video",
@@ -239,11 +394,15 @@ class DownloaderCore:
             ]
         )
         # YouTube needs a JavaScript runtime, and yt-dlp does not look in the project folder for one. Every site but X
-        # gets it: X's command line stays as it was, also with a yt-dlp too old to know the option.
+        # gets it: X does not need it, and so works also with a yt-dlp too old to know the option.
         if site and site is not X and os.path.isfile(Config.DENO_EXE):
             cmd.extend(["--js-runtimes", f"deno:{Config.DENO_EXE}"])
-        if site is GENERIC:  # X numbers its posts: its file names stay as they are
-            cmd.extend(_own_id_for_page_results(url))
+        # Of every site: a t.co link of X can lead to any page. What X itself has keeps its name.
+        cmd.extend(_own_id_for_page_results(url))
+        # A stream has the same id the next time it is recorded, and yt-dlp's time in its title is cut off a long one:
+        # the second recording overwrote the first. A live stream (no other video) gets the time it started in its name.
+        started = time.strftime("%Y%m%d-%H%M%S")
+        cmd.extend(["--parse-metadata", rf"%(live_status)s|%(id)s_{started}:^is_live\|(?P<id>.+)$"])
         # An X post can hold several videos, and a t.co link to one of them ends in ".../video/1": all of them are taken.
         cmd.extend(["--yes-playlist", "-I", f":{_X_LIST_LIMIT}"] if site is X else ["--no-playlist"])
         cmd.extend(["--", url])
@@ -258,9 +417,11 @@ class DownloaderCore:
         the log shows that when a download fails, and hundreds of such lines pushed yt-dlp's error out of it.
 
         A run that does not come to its end (a failure, Stop, the program closing) takes the leftovers of its segmented
-        downloads with it, see _remove_segmented_leftovers().
+        downloads and conversions with it, see _remove_segmented_leftovers() and _remove_unfinished_conversions().
         """
         other: list[str] = []
+        before = _files_before()
+        self._unconverted = []
         read_end, write_end = os.pipe()
 
         def read():
@@ -275,7 +436,7 @@ class DownloaderCore:
                             self._on_progress(progress)
                     except Exception:  # noqa: BLE001 - see above
                         progress = None
-                    if not progress:
+                    if not progress and not _ABOUT_OUR_ARGUMENTS.search(line):
                         other.append(line)  # not a report, or not one that can be used: yt-dlp's output as any
 
         reader = threading.Thread(target=read, daemon=True)
@@ -284,16 +445,21 @@ class DownloaderCore:
         try:
             yield write_end, other
             completed = True
+        except subprocess.CalledProcessError:
+            # Looked at before the cleanup below, which can make room on a full disk again.
+            self._folder_problem = folder_problem(Config.DOWNLOAD_DIR)
+            raise
         finally:
             os.close(write_end)  # the last copy: yt-dlp has ended, and so does the reader now
             reader.join()
             self._on_progress(None)
-            if not completed:
-                _remove_segmented_leftovers("".join(other), self._logger)
+            if not completed and before is not None:
+                _remove_segmented_leftovers("".join(other), before, self._logger)
+                self._unconverted = _remove_unfinished_conversions("".join(other), before, self._logger)
 
     def run(self, url: str) -> bool:
         """Downloads one URL. Raises ShutdownRequested if the application is closing."""
-        self.network_failure = False  # an answer about this URL only, also when it is turned away below
+        self.network_failure = self.stops_batch = False  # answers about this URL only, also if turned away below
         site = find_site(url)
         if site is None:
             self._logger.error("✗ Unsupported site, skipping: %s", url)
@@ -304,64 +470,98 @@ class DownloaderCore:
         if url != original_url:
             self._logger.info("URL normalized: %s → %s", original_url, url)
 
+        # yt-dlp notes the videos it has finished in this file: of a playlist, the next attempt takes only the missing
+        # ones (_skip_finished). It is in memory, so nothing of it stays behind, however the program ends.
+        with open(os.memfd_create("inamber-finished"), encoding="utf-8", errors="replace") as finished:
+            return self._run_attempts(url, site, finished)
+
+    def _run_attempts(self, url: str, site: Site, finished: TextIO) -> bool:
         cookies = self.cookies_for(site)
         non_retryable = (*Config.NON_RETRYABLE_PATTERNS, *site.non_retryable)
+        record = ["--print-to-file", _FINISHED_TEMPLATE, f"/proc/self/fd/{finished.fileno()}"]
 
         for attempt in range(1, Config.MAX_RETRIES + 1):
             self._logger.info("[%d/%d] Preparing download: %s", attempt, Config.MAX_RETRIES, url)
+            finished.seek(0)
+            skip = _skip_finished(finished.read())  # nothing on the first attempt
             try:
-                # cookie_args: for Firefox, a copy that lives as long as this run
+                # cookie_args: for Firefox and the cookies file, a copy that lives as long as this run
                 with cookies.cookie_args() as cookie_args, self._follow_progress() as (stdout, printed):
                     result = ProcessManager.run(
-                        self._base_cmd(url, cookie_args, site),
+                        self._base_cmd(url, [*cookie_args, *record, *skip], site),
                         check=True,
                         stdout=stdout,
                         stderr=subprocess.PIPE,
                         text=True,
+                        pass_fds=(finished.fileno(),),
                     )
-                if result.stderr:
-                    for line in result.stderr.strip().splitlines():
-                        self._logger.debug("  yt-dlp: %s", line)
-                self._logger.info("✓ Download successful")
-                for line in printed:  # what of the URL may have been left out: say so
-                    if "because of --no-playlist" in line:  # one video of several
-                        self._logger.warning(
-                            "! Only one video was downloaded, this URL has more (yt-dlp: %s)", line.strip()
-                        )
-                    elif site is X and (at_limit := _LIST_AT_LIMIT.search(line)) and at_limit[1] != str(_X_LIST_LIMIT):
-                        self._logger.warning(
-                            "! At most %d video(s) of a list are downloaded (yt-dlp: %s)", _X_LIST_LIMIT, line.strip()
-                        )
+                self._report_success(site, printed, result.stderr)
                 return True
             except OSError as e:
                 # The binary is missing or not executable: retrying cannot help, and letting the
                 # exception escape used to abort the whole batch.
                 self._logger.error("✗ Cannot execute yt-dlp: %s", e)
+                self.stops_batch = e.errno != errno.E2BIG  # a URL too long for a command line says nothing about others
                 return False
             except subprocess.CalledProcessError as e:
                 # What went wrong is what yt-dlp reports on stderr. Its stdout carries lines such as
                 # "[download] Destination: <title>", and a title can hold any phrase ("does not exist", "timed out").
                 errors = e.stderr or ""
+                # A download MERGE_FORMAT cannot hold is complete, and stays as it is. (Of a merge that fails this way,
+                # the video and its audio are left in two files: that one is an error, and not in _unconverted.)
+                no_fit = [line for line in errors.splitlines() if _CANNOT_HOLD.search(line)]
+                if no_fit and len(no_fit) == len(self._unconverted):
+                    self._logger.warning(
+                        "! %s cannot hold this kind of video: the file stays as it was downloaded, nothing is re-encoded.",
+                        Config.MERGE_FORMAT,
+                    )
+                    rest = [line for line in errors.splitlines() if line not in no_fit]
+                    # 1: yt-dlp ended by itself. Killed (out of memory) it may not have come to every video yet.
+                    if e.returncode == 1 and not any(map(_FAILURE.match, rest)):
+                        self._report_success(site, printed, errors)
+                        return True
+                    errors = "\n".join(rest)
                 self.network_failure = any(pat in errors for pat in NETWORK_ERRORS)
 
                 self._logger.error(
                     "✗ Download failed (attempt %d/%d): return code %d", attempt, Config.MAX_RETRIES, e.returncode
                 )
-                output = errors + "".join(printed)  # the log shows both
-                if output.strip():
-                    for line in output.strip().splitlines():
-                        # "[MetadataParser]" lines are about the --parse-metadata arguments, which are all the program's
-                        # own, e.g. "Could not interpret ..." for a result _own_id_for_page_results is not about.
-                        if line.strip() and not line.startswith("[MetadataParser]"):
-                            log = self._logger.error if line.startswith("ERROR") else self._logger.warning
-                            log("  yt-dlp: %s", line.strip())
+                # The log shows both, the errors last: with them first, the output of a long playlist that followed
+                # pushed them out of the log panel, which keeps the newest lines.
+                for line in "".join(printed).splitlines() + errors.splitlines():
+                    if line.strip():
+                        log = self._logger.error if line.startswith("ERROR") else self._logger.warning
+                        log("  yt-dlp: %s", line.strip())
+
+                if self._folder_problem:
+                    self._logger.error(
+                        "Cannot use the download folder %s: %s", Config.DOWNLOAD_DIR, self._folder_problem[1]
+                    )
+                # Errors only: yt-dlp also warns, in many lines, about a full disk it can do without (its cache, elsewhere).
+                reasons = "\n".join(line for line in errors.splitlines() if line.startswith("ERROR"))
+                full_disk = any(pat in reasons for pat in _DISK_FULL_ERRORS)
+                self.stops_batch = bool(self._folder_problem or _CANNOT_START.search(errors) or full_disk)
 
                 # Only for a guest: with the login cookies sent, X's answer means what it says (no video there).
-                if site.login_error and site.login_error in errors and not cookies.get_cookie_args():
+                if site.login_error and site.login_error in errors and not cookie_args:  # as this run got them
                     self._logger.error("Hint: This error usually means you are not logged into %s.", site.name)
                     self._logger.error("   %s", site.login_hint)
 
-                if any(pat in errors for pat in non_retryable):
+                # Retrying is given up when no error is left that it could help with: of a list, one video failing for
+                # good says nothing about the others. An error can go on over more lines (the one about a country).
+                head, *parts = re.split(r"(?m)^(?=ERROR)", errors)
+                failures: list[str] = []
+                before = head  # what was printed since the first line of the last error
+                for part in parts:
+                    if part.startswith(_FFMPEG_ENDED):  # why it ended is in ffmpeg's own lines
+                        failures.append(re.sub(r"(?m)^WARNING.*$", "", before) + part)
+                    elif failures and _SEGMENT_GONE.match(part):  # one failure with the error before it
+                        failures[-1] += part
+                    else:
+                        failures.append(part)
+                    before = part.partition("\n")[2]
+                failures = failures or [errors]  # without an "ERROR" line, all of stderr
+                if full_disk or all(any(pat in failure for pat in non_retryable) for failure in failures):
                     self._logger.error("! Unrecoverable error detected, skipping retries: %s", url)
                     return False
 
@@ -374,6 +574,18 @@ class DownloaderCore:
                 else:
                     self._logger.error("! Reached the maximum number of attempts, giving up on download: %s", url)
         return False
+
+    def _report_success(self, site: Site, printed: list[str], errors: str | None):
+        for line in (errors or "").strip().splitlines():
+            self._logger.debug("  yt-dlp: %s", line)
+        self._logger.info("✓ Download successful")
+        for line in printed:  # what of the URL may have been left out: say so
+            if "because of --no-playlist" in line:  # one video of several
+                self._logger.warning("! Only one video was downloaded, this URL has more (yt-dlp: %s)", line.strip())
+            elif site is X and (at_limit := _LIST_AT_LIMIT.search(line)) and at_limit[1] != str(_X_LIST_LIMIT):
+                self._logger.warning(
+                    "! At most %d video(s) of a list are downloaded (yt-dlp: %s)", _X_LIST_LIMIT, line.strip()
+                )
 
 
 class DownloadThread(threading.Thread):
@@ -475,6 +687,11 @@ class DownloadThread(threading.Thread):
                 if ok:
                     success_count += 1
                     streak = 0
+                elif core.stops_batch:  # "remaining" still holds this URL
+                    self._logger.error(
+                        "The next URLs would fail the same way; stopping. %d URL(s) stay in the list.", len(remaining)
+                    )
+                    break
                 elif core.network_failure:
                     offline.append(url)
                     streak += 1

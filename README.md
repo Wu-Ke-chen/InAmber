@@ -22,7 +22,7 @@ control is explained under [Using the window](#using-the-window).
 | **🖥️ Modern GUI** | Desktop app with a light and a dark look — paste URLs, manage your queue, and watch real-time logs without touching a terminal. |
 | **🔄 Crash-proof Resume** | Unfinished tasks are atomically persisted to `.processing.list`. Even after a crash or power loss, they are put back into the queue on the next launch (press Download to continue). |
 | **📋 Double Buffer Queue** | A batch reads its queue from `.processing.list` while `download_queue.txt` is released immediately, so a URL that a script appends to `download_queue.txt` during a batch is kept for the next round. `download_queue.txt` is the GUI's own saved list, though: while the window is open, edit the list in the window, not the file (see the FAQ). |
-| **🔁 Smart Retry & Error Isolation** | Each URL is tried up to 3 times in total (the first try plus 2 retries, 5 s apart; change it under Settings → Advanced → Max Attempts). Errors that retrying cannot fix are not retried. If the network is down (3 URLs in a row fail that way), the batch stops and those URLs stay in the list instead of ending up in `failed_urls.txt`. On failure, the URL is appended to `failed_urls.txt` without blocking the remaining downloads. |
+| **🔁 Smart Retry & Error Isolation** | Each URL is tried up to 3 times in total (the first try plus 2 retries, 5 s apart; change it under Settings → Advanced → Max Attempts). Errors that retrying cannot fix are not retried. If the network is down (3 URLs in a row fail that way), the batch stops and those URLs stay in the list instead of ending up in `failed_urls.txt`. It also stops, and keeps the remaining URLs, when the disk is full or over its quota, when the download folder cannot be used, or when yt-dlp cannot be run. On failure, the URL is appended to `failed_urls.txt` without blocking the remaining downloads. |
 | **🔒 Single Instance Protection** | OS-level file lock (`flock`) prevents duplicate processes from corrupting files. |
 | **⬆️ Auto-update yt-dlp** | Checks for yt-dlp updates once at GUI startup, in the background (Download is enabled when it finishes), to keep downloads working. |
 | **🛡️ Argument Injection Protection** | The `--` separator ends yt-dlp's option parsing, so nothing in the URL list can be read as an option (for example `--exec`). |
@@ -77,9 +77,19 @@ account: see the [Security Warning](#security-warning).
 
 **Recommended:** simply log into x.com in Firefox, Chrome, Chromium, Brave, Opera, Edge or Vivaldi.
 The downloader finds the browser profile that holds the login automatically (Firefox: classic, XDG
-`~/.config/mozilla/firefox`, Snap and Flatpak locations are supported).
+`~/.config/mozilla/firefox`, Snap and Flatpak locations are supported). A browser that is not logged into X is left
+alone: without a login or a `cookies.txt`, X downloads go as a guest and yt-dlp gets no browser's cookies. The exception
+is a browser whose cookie database the program cannot read or find: yt-dlp is then tried on it, and it is used, with all
+of its cookies, only if yt-dlp finds the X login there.
+
+Chrome, Chromium, Brave, Opera, Edge and Vivaldi encrypt their cookies, as a rule with a key kept in the system's
+keyring. Before using one, the program checks that yt-dlp can decrypt the X login; if it cannot (on KDE, for example,
+without `kwallet-query`), the log says so and `cookies.txt` is used instead.
 
 **Alternative:** provide a `cookies.txt` in **Netscape HTTP Cookie** format (must contain `auth_token` and `ct0`).
+The program never writes into the file (it only restricts it to your user): for each download yt-dlp gets a private
+copy of the lines it can load. So a new export takes effect with the next download (with the next batch, where the
+running one did not start from this file), and cookies the site changes during a download are not kept.
 
 **Browser extensions for export** (examples, not endorsements):
 - Chrome: [Get cookies.txt LOCALLY](https://chromewebstore.google.com/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc)
@@ -130,7 +140,9 @@ in `startup_error.log`.
   [choose another one](#choosing-another-download-folder)) as `Uploader_Title_ID.mp4`, or `.mkv` if you
   [picked that container](#using-the-window) (the ID keeps names unique; where yt-dlp only has a file name to go by,
   as for a direct video link or a page it has no extractor for, an 8-character tag of the URL is added to the ID; for a
-  site that names no uploader, the name starts with `[]_`).
+  site that names no uploader, the name starts with `[]_`). Where the download folder takes shorter file names than
+  usual (an encrypted home folder), uploader and title are cut shorter; a video saved there before under its longer name
+  is then downloaded once more.
 - **Failure**: Failed URLs recorded in `failed_urls.txt`. Paste them back into the queue to retry.
 - **Logs**: Full details in `download.log`.
 
@@ -140,9 +152,14 @@ Main window:
 
 - Queue box: one URL per line. The header counts the valid ones ("Download Queue (N valid URL(s) entered)"): every
   `http://` or `https://` URL, except the pages of X that are not a post, a broadcast or a Space (X's home page, a
-  profile page: yt-dlp cannot download them either). A line that starts with `#` is a note: it is neither counted nor
-  downloaded and stays in the box, which also keeps a URL for later. Other lines without a URL stay in the box too. The
-  queue is saved to `download_queue.txt` as shown when you close the window and loaded again on the next start.
+  profile page: yt-dlp cannot download them either). A URL ends at Chinese punctuation (`，`, `！`, `（`, `……` ...), so a
+  comment that starts with such a mark may follow it without a space (other text only behind a post of X). A URL that
+  contains such a mark itself has to be pasted percent-encoded, as a browser copies it from its address bar; only the
+  name of a media file (`影片（完整版）.mp4`) may keep its marks, though never `……`. So put a space in front of a comment
+  that ends like such a name (`，附上.mp3`). A line that starts with `#` is a note: it is neither counted nor downloaded
+  and stays in the box, which also keeps a URL for later. Other lines without a URL stay in the box too. The queue is
+  saved to `download_queue.txt` as shown, a couple of seconds after you change it (not while a download runs) and when
+  you close the window, and loaded again on the next start.
 - Right-click the queue box for **Paste URL** and **Clear List**; the **Clear List** button empties the box too.
 - **Settings** opens the Settings window (below).
 - **Download** and **Stop** are the same button (Step 3). While yt-dlp is checked for updates at startup it reads
@@ -152,7 +169,8 @@ Main window:
   instead of the percentage where the size is not known, as for a live stream). **Double-click** it to open the whole
   log in a window of its own (`download.log` keeps everything).
 - While a download runs, the queue box, **Clear List** and **Settings** are locked. Closing the window then asks for
-  confirmation, and if you confirm, the unfinished URLs come back on the next start.
+  confirmation, and if you confirm, the unfinished URLs come back on the next start. At other times it asks only when
+  the list cannot be saved (a full disk, a read-only folder).
 
 Settings window (changes take effect at once and are saved to `settings.json`):
 
@@ -188,8 +206,9 @@ The **Advanced** tab: **Max Attempts**, **Container Format** and **Browser for O
 **Settings → General → Save Location** (Browse, or type a path). A typed path is trimmed, and `~` and `$HOME`-style
 variables in it are expanded like in a shell; a folder picked with Browse is taken exactly as it is.
 
-- The folder must be writable: `/etc`, a read-only folder and the like are refused with the reason. It is checked again
-  when a batch starts, so a folder that became unusable stops the batch at once and your URLs stay in the list.
+- The folder must be writable: `/etc`, a read-only folder, a full disk and the like are refused with the reason. It is
+  checked again when a batch starts and when a download fails, so a folder that became unusable (the disk filled up, the
+  drive was unplugged) stops the batch once the URL being downloaded is given up, and your URLs stay in the list.
 - A folder yt-dlp would not honor is refused too: when you pick one whose own name contains `$VARIABLE` text or ends
   with a space, or whose name is not valid UTF-8 (typically garbled names from Windows archives; rename the folder).
 - A folder that does not exist yet is created when you press **Enter**, close the Settings window, switch tabs or
@@ -235,7 +254,11 @@ variables in it are expanded like in a shell; a folder picked with Browse is tak
   cookies come from Chrome, Chromium, Brave, Opera, Edge or Vivaldi, yt-dlp holds all of that browser's cookies, so on
   that website it is logged in as you, as your browser would be (each cookie still goes only to its own website). From
   Firefox it gets X's cookies only: the program copies them for each download into a private temporary folder (in
-  `$XDG_RUNTIME_DIR`, or in the temporary folder where that is not set) and deletes the copy when the download ends.
+  `$XDG_RUNTIME_DIR`, or in the temporary folder where that is not set or full) and deletes the copy when the download
+  ends.
+  A `cookies.txt` is copied the same way, but whole: cookies of other sites that it holds go to yt-dlp too. (A Firefox
+  whose database the program cannot read is the exception, see
+  [Step 1](#step-1-log-into-x-cookies).)
   Paste short links only from sources you trust; when in doubt, open the link in the browser first and paste the X
   address it leads to.
 - **Browser for Other Sites** (off by default): yt-dlp then reads all cookies of that browser for every download from a
@@ -287,10 +310,10 @@ a pasted text that begins with a hashtag) is no longer downloaded, even with an 
 
 **Q: Why did a line disappear when I edited `download_queue.txt` while the window was open?**
 
-The window owns `download_queue.txt`: it loads the file once at start and writes its list back on **Download** and on
-close. A line that was added to the file but is not in the window when you press **Download** is dropped, and a line
-appended in the few milliseconds while the file is rewritten (start and end of a batch) can be lost. Add URLs in the
-window; appending to the file from a script is only reliable in the middle of a batch.
+The window owns `download_queue.txt`: it loads the file once at start and writes its list back shortly after you change
+it, on **Download** and on close. A line that was added to the file but is not in the window at one of those moments is
+dropped, and a line appended in the few milliseconds while the file is rewritten (start and end of a batch) can be lost.
+Add URLs in the window; appending to the file from a script is only reliable in the middle of a batch.
 
 **Q: Why do URLs end up in `failed_urls.txt`?**
 
@@ -304,12 +327,20 @@ The reason is in `download.log` (and the log panel), on the lines marked `yt-dlp
 5. `Unsupported URL`: yt-dlp cannot download from that page (a site it does not support, or a page without a video).
 6. On another site, a video that needs an account: choose a browser under **Settings → Advanced → Browser for Other
    Sites** (see [Step 1](#step-1-log-into-x-cookies)). DRM-protected and region-locked videos cannot be downloaded.
+7. `Postprocessing:`: the video was downloaded, but FFmpeg could not put it together or read it (a damaged file, for
+   one). Trying again would not help. What was downloaded stays in the download folder.
 
 **Q: A URL stays in the list after every batch, and the log blames the network?**
 
 A URL whose host does not exist (mistyped, or a site that is gone) fails the way a network that is down does: it stays
 in the list instead of going to `failed_urls.txt`, and three such URLs in a row stop the batch. Check the address
 and remove it from the list.
+
+**Q: What is a file ending in `.unreadable` in the project folder?**
+
+A list file (`download_queue.txt` or `.processing.list`) that could not be read at startup. It is renamed so that nothing
+overwrites it, and a message says so. Open it (if its permissions are the reason, correct them first), copy what you
+still need into the queue box, then delete it.
 
 **Q: Why did a playlist or channel URL download so many videos?**
 
@@ -318,9 +349,17 @@ the URL has more (another part of a Bilibili video has its own URL, with `?p=2` 
 channel itself downloads all of its videos, one after another, and a live stream is recorded until it ends. **Stop**
 ends it; the videos already downloaded stay.
 
+A playlist, channel or feed URL is one entry of the list. When one of its videos fails with an error worth retrying,
+the URL is tried again for the videos that are missing: those already saved are not downloaded a second time (on many
+sites their pages are not even fetched again). With one still missing after the last attempt, the URL counts as failed
+although the others are there: it goes to `failed_urls.txt`, or, after a network error, stays in the list.
+
 Of an X post every video is downloaded, those of a post it quotes too. Where a link in a post (`https://t.co/...`) leads
 to a playlist on another site, at most its first 8 videos are (a channel's page counts as several lists, one for its
 videos, shorts and live streams each).
+
+Every recording of a live stream is a file of its own, named with the time it started. After **Stop**, or when the
+recording fails, what was recorded is in a file ending in `.mp4.part`: remove the `.part` to play it.
 
 **Q: YouTube offers only low resolutions, or the log says "No supported JavaScript runtime"?**
 
@@ -354,8 +393,11 @@ the ones after it.
 
 **Q: I switched the [container format](#using-the-window) (mp4 ↔ mkv). What happens to videos I already have?**
 
-The switch only affects new downloads; it is lossless (the video and audio streams are copied, not re-encoded). For a
-video whose file already exists in the *other* format, yt-dlp currently behaves differently depending on the direction:
+The switch only affects new downloads; it is lossless (the video and audio streams are copied, not re-encoded). A video
+that the container cannot hold (WMV or VP8 in `mp4`, for example) therefore stays in the format it was downloaded in,
+and the log says so (a video and its audio that come as two files and cannot be put together stay two files, and the
+URL counts as failed). For a video whose file already exists in the *other* format, yt-dlp currently behaves differently
+depending on the direction:
 
 - mp4 → mkv: nothing is downloaded again; the existing `.mp4` is converted to `.mkv` and the `.mp4` is removed.
 - mkv → mp4: the video is downloaded again and both the `.mkv` and the new `.mp4` stay in the folder.
@@ -427,7 +469,7 @@ the bundle's CA list and Tcl/Tk paths that `bin/python` exports for itself (`sys
 | Module | Responsibility |
 |---|---|
 | `chooser.py` | The folder chooser of **Browse**, a program of its own that asks the desktop portal over D-Bus, else zenity or kdialog. Imports nothing of the package. |
-| `file_utils.py` | `atomic_write_text()` (temp file + fsync + replace), `remove_stale_temp_files()` (deletes what a killed write left behind), `folder_problem()` (why a folder cannot be the download folder: unusable name, or nothing can be created in it). No dependency on the rest of the package. |
+| `file_utils.py` | `atomic_write_text()` (temp file + fsync + replace), `remove_stale_temp_files()` (deletes what a killed write left behind), `folder_problem()` (why a folder cannot be the download folder: unusable name, or nothing can be written in it). No dependency on the rest of the package. |
 | `config.py` | `Config`: paths, retries, timeouts, language, look, yt-dlp format/output template, tool URLs, `settings.json` persistence. |
 | `sites.py` | `Site` (URL prefixes, cookie domains, login cookie, non-retryable errors, yt-dlp format), `X`, `GENERIC` (every other site), `find_site()`, `extract_urls()`, `normalize_url()`. |
 | `system.py` | `ProcessManager` (tracks/kills child process groups), `LockManager` (flock single instance), `QueueManager` (`.processing.list` resume), `atomic_write_lines()`, `rename_old_data_files()` (renames the data files of earlier versions), `setup_logger()` (renames the log of earlier versions), `desktop_prefers_light()`. |
@@ -455,8 +497,8 @@ the bundle's CA list and Tcl/Tk paths that `bin/python` exports for itself (`sys
 - **Add a log message**: write it in English and add its translation to
   `LOG_TRANSLATIONS_ZH` (the same test enforces it).
 - **Change quality / file names / retries / timeouts**: edit `Config` in `config.py` (`FORMAT_SORT` caps nothing by
-  default; use e.g. `res:720,proto:https` to limit the resolution; keep `.NB` byte limits in `OUTPUT_TEMPLATE`, see the
-  comment there).
+  default; use e.g. `res:720,proto:https` to limit the resolution, without `quality`, which would still pick a site's
+  original file of any size; keep `.NB` byte limits in `OUTPUT_TEMPLATE`, see the comment there).
 - **Change the look**: edit `Theme` in `gui.py`.
 - **Add a browser**: add it to `Config.SUPPORTED_BROWSERS` (+ `_CHROMIUM_DIRS` and, for its Flatpak,
   `_CHROMIUM_FLATPAK_IDS` in `cookies.py` for Chromium-based ones).
